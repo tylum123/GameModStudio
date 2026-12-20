@@ -128,6 +128,9 @@ class GameModRepository(
     suspend fun importApkOrZip(uri: Uri, onProgress: (ImportProgress) -> Unit): Result<GameProject> =
         importer.importArchiveOrApk(uri, onProgress)
 
+    suspend fun rescanProjectModValues(projectId: String): Result<Int> =
+        importer.rescanValuesAndEventsPreservingTranslations(projectId)
+
     suspend fun updateTranslation(projectId: String, entryId: String, newText: String, markReviewed: Boolean) =
         withContext(Dispatchers.IO) {
             val status = when {
@@ -296,6 +299,19 @@ class GameModRepository(
                 ?: error("Không tìm thấy dự án để quét lại.")
             val workspaceDir = File(existing.internalWorkspacePath)
             if (!workspaceDir.isDirectory) error("Thư mục workspace không còn tồn tại.")
+
+            onProgress(ImportProgress("Đang bảo lưu bản dịch & các biến đã mod...", 0, 1))
+            val existingTranslations = database.translationDao().getAllEntries(projectId)
+            val transById = existingTranslations
+                .filter { !it.translatedText.isNullOrBlank() }
+                .associateBy { it.id }
+            val transByOriginal = existingTranslations
+                .filter { !it.translatedText.isNullOrBlank() }
+                .associateBy { it.originalText }
+            val existingModById = database.modValueDao().getAllValues(projectId)
+                .mapNotNull { v -> v.moddedValue?.let { v.id to it } }
+                .toMap()
+
             database.withTransaction {
                 database.translationDao().deleteForProject(projectId)
                 database.modValueDao().deleteValuesForProject(projectId)
@@ -307,6 +323,9 @@ class GameModRepository(
                 sourceType = existing.sourceType,
                 sourcePath = existing.sourcePath,
                 workspaceDir = workspaceDir,
+                preservedTranslationsById = transById.mapValues { it.value.translatedText!! to it.value.status },
+                preservedTranslationsByOriginal = transByOriginal.mapValues { it.value.translatedText!! to it.value.status },
+                preservedModValuesById = existingModById,
                 onProgress = onProgress
             )
         }
@@ -555,16 +574,22 @@ class GameModRepository(
                         }
                     }
                     QuickModClassifier.PRESET_STATS_X5 -> {
-                        if (record.dataType == ValueDataType.BOOLEAN || quick.bucket != QuickModBucket.STATS) null
+                        if (record.dataType == ValueDataType.BOOLEAN ||
+                            quick.bucket != QuickModBucket.STATS ||
+                            QuickModClassifier.isGaugeThresholdLike(record)
+                        ) null
                         else {
                             current.toLongOrNull()?.let { (it * 5).toString() }
                                 ?: current.toDoubleOrNull()?.let { (it * 5.0).toString() }
                         }
                     }
                     QuickModClassifier.PRESET_UNLOCK_ALL_ON -> {
-                        if (record.dataType == ValueDataType.BOOLEAN && QuickModClassifier.isExplicitUnlockLike(record) &&
-                            !current.equals("true", ignoreCase = true)
-                        ) "true" else null
+                        when {
+                            record.dataType == ValueDataType.BOOLEAN && QuickModClassifier.isExplicitUnlockLike(record) &&
+                                !current.equals("true", ignoreCase = true) -> "true"
+                            QuickModClassifier.isNumericUnlockReq(record) && (current.toIntOrNull() ?: 0) > 0 -> "0"
+                            else -> null
+                        }
                     }
                     else -> null
                 }

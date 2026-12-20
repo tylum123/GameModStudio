@@ -286,8 +286,13 @@ object UnityMonoBehaviourCodec {
                 }
             }
 
-            // Determine other varying gameplay stat columns (non-PPtr, non-ID, non-constant, clean small-to-medium ints)
-            val statCols = mutableListOf<Int>()
+            // Determine other varying gameplay stat columns with semantic labels
+            val statCols = mutableListOf<Pair<Int, String>>()
+            val groupIsLevelLike = group.any {
+                val n = it.objectName.lowercase()
+                n.contains("level") || n.contains("stage") || n.contains("osawari") || n.contains("rank")
+            }
+            var bonusIdx = 0
             for (col in 0 until maxRelCols) {
                 if (col == priceCol || col in pptrCols || col in idCols) continue
                 val vals = colValues[col]
@@ -295,10 +300,39 @@ object UnityMonoBehaviourCodec {
                 val positiveVals = vals.filter { it > 0 }
                 if (positiveVals.isEmpty()) continue
                 val allPlausible = vals.all { it in 0..500_000 }
-                val hasMeaningfulRange = (positiveVals.maxOrNull() ?: 0) >= 5
-                if (allPlausible && hasMeaningfulRange) {
-                    statCols += col
+                val maxV = positiveVals.maxOrNull() ?: 0
+                val minPos = positiveVals.minOrNull() ?: 0
+                if (!allPlausible || maxV < 2) continue
+
+                val fieldLabel = when {
+                    // Column immediately after shop price with {0, repeated unlock code like 170/171} -> unlockReq
+                    priceCol >= 0 && col == priceCol + 1 && vals.any { it == 0 } && vals.distinct().size <= 4 ->
+                        "unlockReq"
+                    // Level / interaction table threshold column (e.g. 900, 14, 21, 41)
+                    groupIsLevelLike && maxV >= 10 && col < maxRelCols - 1 ->
+                        "gaugeThreshold"
+                    groupIsLevelLike ->
+                        "levelTier"
+                    // Small tier/uses column (e.g. 1..15)
+                    priceCol >= 0 && maxV <= 15 && minPos >= 1 && col <= priceCol + 3 ->
+                        "tierOrUses"
+                    // Trailing gameplay effect/bonus column (e.g. +5, +10, +20, +50, +100, +200, +400)
+                    priceCol >= 0 && maxV >= 10 -> {
+                        // Skip internal effect-type ID column when the very next column is a cleaner scaling bonus
+                        val nextVals = if (col + 1 < maxRelCols) colValues[col + 1] else emptyList()
+                        val looksLikeEffectTypeId = vals.all { it in 100..299 } &&
+                            nextVals.isNotEmpty() &&
+                            nextVals.distinct().size > vals.distinct().size
+                        if (looksLikeEffectTypeId) continue
+                        bonusIdx++
+                        if (bonusIdx == 1) "effectBonus" else "effectBonus$bonusIdx"
+                    }
+                    else -> {
+                        bonusIdx++
+                        if (bonusIdx == 1) "effectBonus" else "effectBonus$bonusIdx"
+                    }
                 }
+                statCols += col to fieldLabel
             }
 
             if (priceCol < 0 && statCols.isEmpty()) continue
@@ -319,13 +353,13 @@ object UnityMonoBehaviourCodec {
                         }
                     }
                 }
-                for ((sIdx, col) in statCols.take(4).withIndex()) {
+                for ((col, label) in statCols.take(4)) {
                     val off = c.bodyStart + col * 4
                     if (off + 4 <= c.payload.size) {
                         val v = c.buf.getInt(off)
                         if (v > 0) {
                             fields += MonoField(
-                                fieldPath = "stat${sIdx + 1}",
+                                fieldPath = label,
                                 byteOffset = off,
                                 dataType = ValueDataType.INT,
                                 currentValue = v.toString()

@@ -132,4 +132,56 @@ class QuickModClassifierTest {
         assertEquals(ModSafetyLevel.SAFE, yenQuick.safetyLevel)
         assertTrue(QuickModClassifier.isMoneyLike(yenVar))
     }
+
+    @Test
+    fun humanizesUnityScriptableObjectVariablesIntoVietnameseAndMarksSafeEffectsAndUnlocks() {
+        val bathBonus = GameValueRecord(
+            id = "u1",
+            projectId = "p",
+            category = "Unity MonoBehaviour",
+            sourceFile = "data.unity3d/resources.assets",
+            pathKey = "assets/bin/Data/data.unity3d::unityfs@node=resources.assets|uasset_mb@pathId=15675|off=84|type=INT|field=effectBonus",
+            displayName = "BathSalt_104_BS_104 [Muối tắm Hoa Hồng] • effectBonus",
+            dataType = ValueDataType.INT,
+            originalValue = "100"
+        )
+        val unlockReq = GameValueRecord(
+            id = "u2",
+            projectId = "p",
+            category = "Unity MonoBehaviour",
+            sourceFile = "data.unity3d/resources.assets",
+            pathKey = "assets/bin/Data/data.unity3d::unityfs@node=resources.assets|uasset_mb@pathId=15675|off=64|type=INT|field=unlockReq",
+            displayName = "ImportantItem_902_Item_902 • unlockReq",
+            dataType = ValueDataType.INT,
+            originalValue = "171"
+        )
+        val gauge = GameValueRecord(
+            id = "u3",
+            projectId = "p",
+            category = "Unity MonoBehaviour",
+            sourceFile = "data.unity3d/resources.assets",
+            pathKey = "assets/bin/Data/data.unity3d::unityfs@node=resources.assets|uasset_mb@pathId=15699|off=76|type=INT|field=gaugeThreshold",
+            displayName = "OsawariLevel_01_00 • gaugeThreshold",
+            dataType = ValueDataType.INT,
+            originalValue = "900"
+        )
+
+        val q1 = QuickModClassifier.classifySingle(bathBonus)!!
+        assertEquals(QuickModBucket.STATS, q1.bucket)
+        assertEquals(ModSafetyLevel.SAFE, q1.safetyLevel)
+        assertTrue(q1.friendlyTitle.contains("Muối tắm Hoa Hồng"))
+        assertTrue(q1.friendlyTitle.contains("Điểm cộng hiệu ứng"))
+
+        val q2 = QuickModClassifier.classifySingle(unlockReq)!!
+        assertEquals(QuickModBucket.UNLOCKS, q2.bucket)
+        assertEquals(ModSafetyLevel.SAFE, q2.safetyLevel)
+        assertTrue(QuickModClassifier.isNumericUnlockReq(unlockReq))
+        assertTrue(q2.friendlyTitle.contains("Vật phẩm quan trọng"))
+
+        val q3 = QuickModClassifier.classifySingle(gauge)!!
+        assertEquals(QuickModBucket.STATS, q3.bucket)
+        assertEquals(ModSafetyLevel.SAFE, q3.safetyLevel)
+        assertTrue(QuickModClassifier.isGaugeThresholdLike(gauge))
+        assertTrue(q3.friendlyTitle.contains("Ngưỡng thanh đo"))
+    }
 }

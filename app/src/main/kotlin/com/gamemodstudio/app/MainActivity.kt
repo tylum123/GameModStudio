@@ -301,6 +301,8 @@ fun GameModStudioApp(
                             onOverrideValue = viewModel::overrideValue,
                             onBatchMultiply = viewModel::batchMultiply,
                             onOpenSaveEditor = { viewModel.openSaveHub() },
+                            onRescanModValues = viewModel::rescanActiveProjectModValues,
+                            isRescanningModValues = uiState.isRescanningModValues,
                             hasActiveProject = project != null,
                             projectEngine = project?.engine ?: GameEngine.UNKNOWN,
                             quickModItems = quickModItems,

@@ -91,6 +91,8 @@ fun EventAndValueModderPagingScreen(
     onOverrideValue: (recordId: String, newValue: String) -> Unit,
     onBatchMultiply: (category: String?, factor: Double) -> Unit,
     onOpenSaveEditor: () -> Unit,
+    onRescanModValues: () -> Unit = {},
+    isRescanningModValues: Boolean = false,
     hasActiveProject: Boolean = true,
     projectEngine: GameEngine = GameEngine.UNKNOWN,
     quickModItems: List<QuickModItem> = emptyList(),
@@ -194,14 +196,32 @@ fun EventAndValueModderPagingScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                OutlinedButton(
-                    onClick = onOpenSaveEditor,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, StudioPalette.BorderStrong)
-                ) {
-                    Icon(Icons.Rounded.Save, contentDescription = null, tint = StudioPalette.AccentCyan, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Save", style = MaterialTheme.typography.labelMedium, color = StudioPalette.TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (hasActiveProject) {
+                        OutlinedButton(
+                            onClick = onRescanModValues,
+                            enabled = !isRescanningModValues,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioPalette.BorderStrong),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (isRescanningModValues) "Đang quét..." else "Quét biến",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioPalette.StatusWarning
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSaveEditor,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, StudioPalette.BorderStrong),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Save, contentDescription = null, tint = StudioPalette.AccentCyan, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Save", style = MaterialTheme.typography.labelMedium, color = StudioPalette.TextPrimary)
+                    }
                 }
             }
         }

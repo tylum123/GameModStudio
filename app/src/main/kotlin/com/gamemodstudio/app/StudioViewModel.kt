@@ -110,6 +110,7 @@ data class StudioUiState(
     val shizukuStatus: ShizukuSaveBridge.ShizukuStatus = ShizukuSaveBridge.ShizukuStatus.NOT_INSTALLED,
     val discoveredSaves: List<ShizukuSaveBridge.DiscoveredSaveFile> = emptyList(),
     val isScanningSaves: Boolean = false,
+    val isRescanningModValues: Boolean = false,
     val isPortingApk: Boolean = false,
     val pendingPortConfig: PendingPortConfig? = null,
     val rawFileEditorState: RawFileEditorUiState? = null
@@ -887,6 +888,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissSaveEditor() {
         _uiState.value.saveEditorState?.tempSqliteFile?.delete()
         _uiState.update { it.copy(saveEditorState = null) }
+    }
+
+    fun rescanActiveProjectModValues() {
+        val projectId = _uiState.value.activeProjectId ?: return
+        if (_uiState.value.isRescanningModValues) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRescanningModValues = true) }
+            repository.rescanProjectModValues(projectId)
+                .onSuccess { count ->
+                    _uiState.update { it.copy(isRescanningModValues = false) }
+                    _messages.tryEmit("Đã quét xong $count biến Mod mới (giữ nguyên toàn bộ bản dịch)!")
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isRescanningModValues = false) }
+                    _messages.tryEmit("Lỗi quét lại biến: ${err.message}")
+                }
+        }
     }
 
     fun preparePortConfigForProject(project: GameProject): PendingPortConfig {

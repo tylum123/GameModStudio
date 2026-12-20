@@ -305,6 +305,11 @@ class UnityParser(
     ) {
         val tables = UnityMonoBehaviourCodec.extractTables(assetsBytes)
         if (tables.isEmpty()) return
+
+        // Build lightweight lookup from I2Languages terms in the same .assets so ScriptableObject items
+        // display their real in-game title (e.g., BS_101 -> "Rose Bath Salt" / Vietnamese translation).
+        val i2ItemLookup = buildI2ItemNameLookup(assetsBytes)
+
         val containerPrefix = if (unityFsNodeName != null) {
             "$relContainerPath::unityfs@node=$unityFsNodeName|"
         } else {
@@ -312,9 +317,15 @@ class UnityParser(
         }
         var totalFields = 0
         for (table in tables) {
+            val matchedInGameTitle = resolveInGameTitle(table.objectName, i2ItemLookup)
+            val labeledObject = if (matchedInGameTitle != null) {
+                "${table.objectName} [$matchedInGameTitle]"
+            } else {
+                table.objectName
+            }
             for (field in table.fields) {
                 val pathKey = "${containerPrefix}uasset_mb@pathId=${table.pathId}|off=${field.byteOffset}|type=${field.dataType.name}|field=${field.fieldPath}"
-                val displayName = "${table.objectName} • ${field.fieldPath}"
+                val displayName = "$labeledObject • ${field.fieldPath}"
                 val smartCat = GameplaySmartCategorizer.categorize(displayName, pathKey, "Unity MonoBehaviour")
                 values += GameValueRecord(
                     id = "$projectId:$pathKey",
@@ -345,6 +356,50 @@ class UnityParser(
                 rawSummary = "Đã trích $totalFields biến có thể chỉnh trực tiếp từ ${tables.size} ScriptableObject/MonoBehaviour: $sampleNames"
             )
         }
+    }
+
+    private fun buildI2ItemNameLookup(assetsBytes: ByteArray): Map<String, String> {
+        val lookup = LinkedHashMap<String, String>()
+        val i2Sources = UnitySerializedAssetsCodec.extractI2LocalizationSources(assetsBytes)
+        for (src in i2Sources) {
+            for (term in src.terms) {
+                val rawVal = term.primaryText.trim()
+                    .ifBlank { term.languages.firstOrNull { it.isNotBlank() }?.trim().orEmpty() }
+                if (rawVal.length !in 2..48 || rawVal.contains('\n')) continue
+                val key = term.termKey.trim()
+                val leaf = key.substringAfterLast('/').lowercase()
+                if (leaf.length >= 3 && !leaf.contains("desc") && !leaf.contains("explain") && !leaf.contains("info")) {
+                    lookup.putIfAbsent(leaf, rawVal)
+                }
+                val normFull = key.lowercase().replace('/', '_')
+                if (!normFull.contains("desc") && !normFull.contains("explain")) {
+                    lookup.putIfAbsent(normFull, rawVal)
+                }
+            }
+        }
+        return lookup
+    }
+
+    private fun resolveInGameTitle(objectName: String, lookup: Map<String, String>): String? {
+        if (lookup.isEmpty()) return null
+        val lower = objectName.lowercase()
+        lookup[lower]?.let { return it }
+        // Try trailing code patterns like "bs_101", "item_900", "200", "hamburg"
+        val parts = lower.split('_').filter { it.isNotEmpty() }
+        if (parts.size >= 2) {
+            val lastTwo = "${parts[parts.size - 2]}_${parts.last()}"
+            lookup[lastTwo]?.let { return it }
+            val firstTwo = "${parts[0]}_${parts[1]}"
+            lookup[firstTwo]?.let { return it }
+        }
+        // Check keys that end with "_<id>" or match lastTwo cleanly
+        for ((k, v) in lookup) {
+            if (parts.size >= 2) {
+                val code = "${parts[parts.size - 2]}_${parts.last()}"
+                if (k == code || k.endsWith("_$code") || k.startsWith("${code}_name")) return v
+            }
+        }
+        return null
     }
 
     private fun findUnityDataDirs(rootDir: File): List<File> {
