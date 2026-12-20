@@ -3,6 +3,7 @@ package com.gamemodstudio.feature.modder
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -177,50 +178,55 @@ fun EventAndValueModderPagingScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Events & Value Modder",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = StudioPalette.TextPrimary
-                    )
-                    Text(
-                        text = "$projectName • Chỉnh biến, Switch, soi Event & File APK/Game",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = StudioPalette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (hasActiveProject) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Event & Mod",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = StudioPalette.TextPrimary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = projectName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioPalette.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasActiveProject) {
+                            OutlinedButton(
+                                onClick = onRescanModValues,
+                                enabled = !isRescanningModValues,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, StudioPalette.BorderStrong),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (isRescanningModValues) "Đang quét..." else "Quét biến",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StudioPalette.StatusWarning,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         OutlinedButton(
-                            onClick = onRescanModValues,
-                            enabled = !isRescanningModValues,
-                            shape = RoundedCornerShape(12.dp),
+                            onClick = onOpenSaveEditor,
+                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, StudioPalette.BorderStrong),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text(
-                                text = if (isRescanningModValues) "Đang quét..." else "Quét biến",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = StudioPalette.StatusWarning
-                            )
+                            Icon(Icons.Rounded.Save, contentDescription = null, tint = StudioPalette.AccentCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save", style = MaterialTheme.typography.labelMedium, color = StudioPalette.TextPrimary, maxLines = 1)
                         }
-                    }
-                    OutlinedButton(
-                        onClick = onOpenSaveEditor,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, StudioPalette.BorderStrong),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Save, contentDescription = null, tint = StudioPalette.AccentCyan, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Save", style = MaterialTheme.typography.labelMedium, color = StudioPalette.TextPrimary)
                     }
                 }
             }
@@ -542,51 +548,71 @@ private fun QuickModPresetStrip(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioCard(borderColor = StudioPalette.AccentIndigo.copy(alpha = 0.55f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Mod 1 chạm (An toàn)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioPalette.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = onResetAllValues,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("Hoàn tác", style = MaterialTheme.typography.labelSmall, color = StudioPalette.StatusWarning, maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = onOpenAllValues,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("Tất cả", style = MaterialTheme.typography.labelSmall, color = StudioPalette.AccentCyan, maxLines = 1)
+                        }
+                    }
+                }
                 Text(
-                    text = "Mod 1 chạm (chỉ sửa biến An toàn)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = StudioPalette.TextPrimary,
-                    fontWeight = FontWeight.Bold
+                    text = "Chỉ sửa các biến nhãn An toàn (xanh lá). Đổi xong qua tab Chạy & Xuất để đóng gói APK.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioPalette.TextSecondary
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onResetAllValues, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("Hoàn tác hết", style = MaterialTheme.typography.labelSmall, color = StudioPalette.StatusWarning)
-                    }
-                    TextButton(onClick = onOpenAllValues, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("Xem tất cả", style = MaterialTheme.typography.labelSmall, color = StudioPalette.AccentCyan)
-                    }
+                // 2x2 portrait-friendly grid so all 4 presets fit cleanly without clipping
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickPresetChip(
+                        label = "+10k Tiền",
+                        accent = StudioPalette.StatusSuccess,
+                        modifier = Modifier.weight(1f)
+                    ) { onApplyPreset(QuickModClassifier.PRESET_ADD_10K_MONEY) }
+                    QuickPresetChip(
+                        label = "Giá Shop = 1",
+                        accent = StudioPalette.AccentCyan,
+                        modifier = Modifier.weight(1f)
+                    ) { onApplyPreset(QuickModClassifier.PRESET_PRICE_TO_1) }
                 }
-            }
-            Text(
-                text = "Ưu tiên biến nhãn An toàn (màu xanh). Nếu muốn 100% không crash khi vào game, bấm \"Hoàn tác hết\" rồi xuất APK có Menu [MOD] nổi.",
-                style = MaterialTheme.typography.labelSmall,
-                color = StudioPalette.TextSecondary
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "preset_money") {
-                    QuickPresetChip("+10k Tiền", StudioPalette.StatusSuccess) {
-                        onApplyPreset(QuickModClassifier.PRESET_ADD_10K_MONEY)
-                    }
-                }
-                item(key = "preset_price") {
-                    QuickPresetChip("Giá Shop = 1", StudioPalette.AccentCyan) {
-                        onApplyPreset(QuickModClassifier.PRESET_PRICE_TO_1)
-                    }
-                }
-                item(key = "preset_stats") {
-                    QuickPresetChip("x5 Chỉ số", StudioPalette.StatusWarning) {
-                        onApplyPreset(QuickModClassifier.PRESET_STATS_X5)
-                    }
-                }
-                item(key = "preset_unlock") {
-                    QuickPresetChip("Bật hết Unlock = ON", StudioPalette.AccentViolet) {
-                        onApplyPreset(QuickModClassifier.PRESET_UNLOCK_ALL_ON)
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickPresetChip(
+                        label = "x5 Chỉ số",
+                        accent = StudioPalette.StatusWarning,
+                        modifier = Modifier.weight(1f)
+                    ) { onApplyPreset(QuickModClassifier.PRESET_STATS_X5) }
+                    QuickPresetChip(
+                        label = "Mở khóa Shop",
+                        accent = StudioPalette.AccentViolet,
+                        modifier = Modifier.weight(1f)
+                    ) { onApplyPreset(QuickModClassifier.PRESET_UNLOCK_ALL_ON) }
                 }
             }
         }
@@ -652,21 +678,29 @@ private fun QuickModPresetStrip(
 private fun QuickPresetChip(
     label: String,
     accent: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = RoundedCornerShape(10.dp),
         color = accent.copy(alpha = 0.16f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = accent,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-        )
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = accent,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -290,7 +290,7 @@ private fun TranslationToolbarRow(
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(6.dp))
-            Text("Tự động dịch toàn game (Lọc biến hệ thống)", style = MaterialTheme.typography.labelLarge)
+            Text("Dịch toàn bộ câu chưa dịch (Chống trùng)", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         Row(
@@ -302,16 +302,17 @@ private fun TranslationToolbarRow(
                 modifier = Modifier.weight(1.1f),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, StudioPalette.AccentIndigo),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioPalette.TextPrimary)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
                     contentDescription = null,
                     tint = StudioPalette.AccentIndigo,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(Modifier.width(5.dp))
-                Text("Dịch 1 lô", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(4.dp))
+                Text("Dịch 1 lô", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
             }
 
             OutlinedButton(
@@ -319,33 +320,35 @@ private fun TranslationToolbarRow(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, StudioPalette.BorderStrong),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioPalette.TextPrimary)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Book,
                     contentDescription = null,
                     tint = StudioPalette.AccentViolet,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(Modifier.width(5.dp))
-                Text("Glossary", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(4.dp))
+                Text("Từ điển", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
             }
 
             OutlinedButton(
                 onClick = onImportMToolJson,
-                modifier = Modifier.weight(0.95f),
+                modifier = Modifier.weight(0.9f),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, StudioPalette.BorderStrong),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioPalette.TextPrimary)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FileOpen,
                     contentDescription = null,
                     tint = StudioPalette.AccentCyan,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(Modifier.width(5.dp))
-                Text("MTool", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(4.dp))
+                Text("MTool", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
             }
         }
     }

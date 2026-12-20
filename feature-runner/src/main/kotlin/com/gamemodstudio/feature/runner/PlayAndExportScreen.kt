@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.gamemodstudio.core.model.GameEngine
@@ -53,7 +55,7 @@ import com.gamemodstudio.core.ui.theme.StudioTheme
 fun PlayAndExportScreen(
     projectName: String,
     engine: GameEngine,
-    onLaunchGame: (liveTranslate: Boolean, modOverlay: Boolean, gpuAccel: Boolean) -> Unit,
+    onLaunchGame: (liveTranslate: Boolean, modOverlay: Boolean, gpuAccel: Boolean, startLandscape: Boolean, showGamepad: Boolean) -> Unit,
     onImportBrowserWoditorRuntime: () -> Unit,
     onExportManualTransJson: () -> Unit,
     onExportPatchedFolder: () -> Unit,
@@ -69,7 +71,8 @@ fun PlayAndExportScreen(
     var enableLiveTranslate by remember { mutableStateOf(true) }
     var enableFloatingModMenu by remember { mutableStateOf(true) }
     var forceHardwareWebGl by remember { mutableStateOf(true) }
-    var enableSaveShim by remember { mutableStateOf(true) }
+    var showVirtualGamepad by remember { mutableStateOf(true) }
+    var startLandscape by remember { mutableStateOf(true) }
 
     LazyColumn(
         modifier = modifier
@@ -81,7 +84,7 @@ fun PlayAndExportScreen(
             top = 12.dp,
             bottom = contentPadding.calculateBottomPadding() + 16.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "header") {
             Row(
@@ -89,102 +92,172 @@ fun PlayAndExportScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Chạy Game & Xuất Bản Mod",
+                        text = "Chạy & Xuất",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = StudioPalette.TextPrimary
+                        color = StudioPalette.TextPrimary,
+                        maxLines = 1
                     )
                     Text(
                         text = projectName,
                         style = MaterialTheme.typography.bodySmall,
-                        color = StudioPalette.TextSecondary
+                        color = StudioPalette.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 EngineBadge(engine = engine)
             }
         }
 
+        // For non-web games (Unity / Godot / Ren'Py / Native APK), prioritize Export & Port card first on portrait screen!
+        if (!isWebRunnable) {
+            item(key = "export_card_first") {
+                ExportAndPortCard(
+                    injectInGameModMenu = injectInGameModMenu,
+                    onInjectInGameModMenuChange = onInjectInGameModMenuChange,
+                    onExportManualTransJson = onExportManualTransJson,
+                    onExportPatchedFolder = onExportPatchedFolder,
+                    onRepackAndSignApk = onRepackAndSignApk,
+                    onOpenPortPcToApk = onOpenPortPcToApk,
+                    isPortingApk = isPortingApk
+                )
+            }
+        }
+
         item(key = "webview_runner_card") {
-            StudioCard(borderColor = StudioPalette.AccentIndigo.copy(alpha = 0.7f)) {
+            StudioCard(
+                borderColor = if (isWebRunnable) {
+                    StudioPalette.AccentIndigo.copy(alpha = 0.7f)
+                } else {
+                    StudioPalette.BorderSubtle
+                }
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Zero-Lag WebView Runner",
+                        text = "Chế độ WebView Runner",
                         style = MaterialTheme.typography.titleMedium,
-                        color = StudioPalette.TextPrimary
-                    )
-                    StatusPill(
-                        text = "60 FPS Hook",
-                        containerColor = StudioTheme.colors.reviewedBg,
-                        contentColor = StudioTheme.colors.reviewedFg
-                    )
-                }
-
-                RunnerToggleRow(
-                    title = "Live Translate O(1) (Kiểu MTool)",
-                    subtitle = "Nạp từ điển dịch vào JS Map, không quét vòng lặp",
-                    checked = enableLiveTranslate,
-                    onCheckedChange = { enableLiveTranslate = it }
-                )
-                RunnerToggleRow(
-                    title = "Floating Mod Menu (Cheat / Biến / Speed)",
-                    subtitle = "Sửa trực tiếp Variables, Switches, Gold, No-Clip khi chơi",
-                    checked = enableFloatingModMenu,
-                    onCheckedChange = { enableFloatingModMenu = it }
-                )
-                RunnerToggleRow(
-                    title = "Ép tăng tốc phần cứng GPU / WebGL",
-                    subtitle = "LAYER_TYPE_HARDWARE + NanoHTTPD Local Server",
-                    checked = forceHardwareWebGl,
-                    onCheckedChange = { forceHardwareWebGl = it }
-                )
-                RunnerToggleRow(
-                    title = "Save-Data Shim (Chống lỗi ghi Android)",
-                    subtitle = "Chuyển hướng file save vào thư mục nội bộ an toàn",
-                    checked = enableSaveShim,
-                    onCheckedChange = { enableSaveShim = it }
-                )
-
-                if (!isWebRunnable && engine == GameEngine.ANDROID_APK) {
-                    Text(
-                        text = "APK này là game Android Native / Unity (không có index.html để chạy thử trên WebView). Sau khi dịch hoặc sửa biến/file ở tab Event & Mod, hãy dùng nút \"Đóng gói & Ký lại APK (v2/v3)\" bên dưới để xuất file APK đã Mod và cài lên điện thoại.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = StudioPalette.StatusWarning
-                    )
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                Button(
-                    onClick = {
-                        onLaunchGame(enableLiveTranslate, enableFloatingModMenu, forceHardwareWebGl)
-                    },
-                    enabled = isWebRunnable || engine != GameEngine.ANDROID_APK,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StudioPalette.StatusSuccess,
-                        contentColor = StudioPalette.CanvasDeep
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        color = StudioPalette.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Khởi chạy Game ngay trên WebView",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                    StatusPill(
+                        text = if (isWebRunnable) "Sẵn sàng" else "Game Native",
+                        containerColor = if (isWebRunnable) StudioTheme.colors.reviewedBg else StudioPalette.SurfaceCard,
+                        contentColor = if (isWebRunnable) StudioTheme.colors.reviewedFg else StudioPalette.TextMuted
                     )
                 }
+
+                if (!isWebRunnable) {
+                    Text(
+                        text = "Dự án hiện tại (${engine.name.replace('_', ' ')}) không có index.html nên không chạy trực tiếp trong WebView. Hãy dùng mục Đóng gói & Ký lại APK (hoặc Port PC → APK) ở ngay bên trên để cài ra máy và chơi với 60 FPS Native.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioPalette.TextSecondary
+                    )
+                } else {
+                    RunnerToggleRow(
+                        title = "Dịch trực tiếp O(1) (Kiểu MTool)",
+                        subtitle = "Nạp từ điển Tiếng Việt vào JS Map khi chạy",
+                        checked = enableLiveTranslate,
+                        onCheckedChange = { enableLiveTranslate = it }
+                    )
+                    RunnerToggleRow(
+                        title = "Menu nổi MTool (Cheat / Tốc độ / ESC)",
+                        subtitle = "Chỉnh Gold, Var, Switch, No-Clip và Tải lại ngay lúc chơi",
+                        checked = enableFloatingModMenu,
+                        onCheckedChange = { enableFloatingModMenu = it }
+                    )
+                    RunnerToggleRow(
+                        title = "Tay cầm ảo (D-Pad / OK / ESC / SHIFT)",
+                        subtitle = "Có thể ẩn/hiện nhanh bằng nút PAD trên góc màn hình",
+                        checked = showVirtualGamepad,
+                        onCheckedChange = { showVirtualGamepad = it }
+                    )
+                    RunnerToggleRow(
+                        title = "Tăng tốc GPU / WebGL",
+                        subtitle = "Toàn màn hình Immersive + tự tắt tiếng khi ẩn app",
+                        checked = forceHardwareWebGl,
+                        onCheckedChange = { forceHardwareWebGl = it }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Hướng game:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StudioPalette.TextSecondary
+                        )
+                        FilterChip(
+                            selected = startLandscape,
+                            onClick = { startLandscape = true },
+                            label = { Text("Ngang (Khuyên dùng)", maxLines = 1) }
+                        )
+                        FilterChip(
+                            selected = !startLandscape,
+                            onClick = { startLandscape = false },
+                            label = { Text("Dọc", maxLines = 1) }
+                        )
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+
+                    Button(
+                        onClick = {
+                            onLaunchGame(
+                                enableLiveTranslate,
+                                enableFloatingModMenu,
+                                forceHardwareWebGl,
+                                startLandscape,
+                                showVirtualGamepad
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = StudioPalette.StatusSuccess,
+                            contentColor = StudioPalette.CanvasDeep
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Khởi chạy trên WebView",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isWebRunnable) {
+            item(key = "export_card_second") {
+                ExportAndPortCard(
+                    injectInGameModMenu = injectInGameModMenu,
+                    onInjectInGameModMenuChange = onInjectInGameModMenuChange,
+                    onExportManualTransJson = onExportManualTransJson,
+                    onExportPatchedFolder = onExportPatchedFolder,
+                    onRepackAndSignApk = onRepackAndSignApk,
+                    onOpenPortPcToApk = onOpenPortPcToApk,
+                    isPortingApk = isPortingApk
+                )
             }
         }
 
@@ -196,6 +269,7 @@ fun PlayAndExportScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -206,19 +280,22 @@ fun PlayAndExportScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "WOLF RPG Runtime (BYO)",
+                            text = "WOLF / EasyRPG Runtime (BYO)",
                             style = MaterialTheme.typography.titleSmall,
-                            color = StudioPalette.TextPrimary
+                            color = StudioPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.width(6.dp))
                     StatusPill(
-                        text = "WebAssembly",
+                        text = "WASM",
                         containerColor = StudioTheme.colors.moddedBg,
                         contentColor = StudioTheme.colors.moddedFg
                     )
                 }
                 Text(
-                    text = "Nạp gói runtime Browser Woditor (woditor.wasm) hợp pháp của riêng bạn để chạy game Wolf RPG PC trực tiếp trên WebView không cần Winlator.",
+                    text = "Nạp gói ZIP Browser Woditor (woditor.wasm) hoặc EasyRPG WASM để chạy game trên WebView và Port thành APK độc lập.",
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioPalette.TextSecondary
                 )
@@ -235,56 +312,65 @@ fun PlayAndExportScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Chọn gói runtime Browser Woditor", color = StudioPalette.TextPrimary)
+                    Text("Chọn gói ZIP WASM Runtime", color = StudioPalette.TextPrimary, maxLines = 1)
                 }
             }
         }
+    }
+}
 
-        item(key = "export_card") {
-            StudioCard {
-                Text(
-                    text = "Xuất Bản Dịch & Đóng Gói",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = StudioPalette.TextPrimary
-                )
+@Composable
+private fun ExportAndPortCard(
+    injectInGameModMenu: Boolean,
+    onInjectInGameModMenuChange: (Boolean) -> Unit,
+    onExportManualTransJson: () -> Unit,
+    onExportPatchedFolder: () -> Unit,
+    onRepackAndSignApk: () -> Unit,
+    onOpenPortPcToApk: () -> Unit,
+    isPortingApk: Boolean
+) {
+    StudioCard {
+        Text(
+            text = "Xuất Bản Dịch & Đóng Gói APK",
+            style = MaterialTheme.typography.titleMedium,
+            color = StudioPalette.TextPrimary
+        )
 
-                RunnerToggleRow(
-                    title = "Nhúng Menu Mod nổi [MOD] vào game",
-                    subtitle = "Tự thêm nút [MOD] to dễ bấm vào APK/Folder (Godot, RPG Maker MV/MZ, Ren'Py, HTML5) để chỉnh trực tiếp khi đang chơi",
-                    checked = injectInGameModMenu,
-                    onCheckedChange = onInjectInGameModMenuChange
-                )
+        RunnerToggleRow(
+            title = "Nhúng Menu Mod nổi [MOD]",
+            subtitle = "Thêm nút [MOD] cho RPG Maker MV/MZ, Godot, Ren'Py & HTML5",
+            checked = injectInGameModMenu,
+            onCheckedChange = onInjectInGameModMenuChange
+        )
 
-                ExportActionButton(
-                    icon = Icons.Rounded.Code,
-                    title = "Xuất ManualTransFile.json (Chuẩn MTool)",
-                    subtitle = "Tương thích ngược MTool PC/Android & chia sẻ dễ dàng",
-                    accent = StudioPalette.AccentCyan,
-                    onClick = onExportManualTransJson
-                )
-                ExportActionButton(
-                    icon = Icons.Rounded.FolderZip,
-                    title = "Xuất Folder Game PC đã Patch",
-                    subtitle = "Ghi bản dịch, Value đã Mod, Unity .assets & gói dịch XUnity (Winlator/PC)",
-                    accent = StudioPalette.AccentViolet,
-                    onClick = onExportPatchedFolder
-                )
-                ExportActionButton(
-                    icon = Icons.Rounded.Android,
-                    title = "Đóng gói & Ký lại APK (v2/v3)",
-                    subtitle = "Tự động căn chỉnh zipalign + ký số để cài trực tiếp",
-                    accent = StudioPalette.StatusSuccess,
-                    onClick = onRepackAndSignApk
-                )
-                ExportActionButton(
-                    icon = Icons.Rounded.UploadFile,
-                    title = if (isPortingApk) "Đang build APK độc lập..." else "Port Game PC → APK độc lập (Cài ngoài màn hình)",
-                    subtitle = "RPG Maker MV/MZ, WOLF (woditor.wasm), HTML5/NW.js, EasyRPG, Godot (.pck/.exe) & Ren'Py — tự đổi tên gói + ký v2",
-                    accent = StudioPalette.StatusWarning,
-                    onClick = { if (!isPortingApk) onOpenPortPcToApk() }
-                )
-            }
-        }
+        ExportActionButton(
+            icon = Icons.Rounded.Android,
+            title = "Đóng gói & Ký lại APK (v2/v3)",
+            subtitle = "Gộp bản dịch, biến đã Mod, tự vá phông Việt Unity & ký số cài ngay",
+            accent = StudioPalette.StatusSuccess,
+            onClick = onRepackAndSignApk
+        )
+        ExportActionButton(
+            icon = Icons.Rounded.UploadFile,
+            title = if (isPortingApk) "Đang build APK độc lập..." else "Port Game PC → APK độc lập",
+            subtitle = "RPG Maker MV/MZ, WOLF (woditor), HTML5/NW.js, Godot (.pck/.exe), Ren'Py",
+            accent = StudioPalette.StatusWarning,
+            onClick = { if (!isPortingApk) onOpenPortPcToApk() }
+        )
+        ExportActionButton(
+            icon = Icons.Rounded.FolderZip,
+            title = "Xuất Folder Game PC đã Patch",
+            subtitle = "Ghi bản dịch, Value đã Mod, Unity .assets & gói XUnity (Winlator/PC)",
+            accent = StudioPalette.AccentViolet,
+            onClick = onExportPatchedFolder
+        )
+        ExportActionButton(
+            icon = Icons.Rounded.Code,
+            title = "Xuất ManualTransFile.json (MTool)",
+            subtitle = "Sao lưu hoặc chia sẻ toàn bộ từ điển dịch đã hoàn thiện",
+            accent = StudioPalette.AccentCyan,
+            onClick = onExportManualTransJson
+        )
     }
 }
 
@@ -373,7 +459,7 @@ private fun PlayAndExportPreview() {
         PlayAndExportScreen(
             projectName = "Chronicles of Aethelgard (PC)",
             engine = GameEngine.RPG_MAKER_MZ,
-            onLaunchGame = { _, _, _ -> },
+            onLaunchGame = { _, _, _, _, _ -> },
             onImportBrowserWoditorRuntime = {},
             onExportManualTransJson = {},
             onExportPatchedFolder = {},

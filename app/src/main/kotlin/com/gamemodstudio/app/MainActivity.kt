@@ -322,7 +322,7 @@ fun GameModStudioApp(
                             isWebRunnable = viewModel.isWebRunnable(project),
                             injectInGameModMenu = uiState.injectInGameModMenu,
                             onInjectInGameModMenuChange = viewModel::setInjectInGameModMenu,
-                            onLaunchGame = { live, mod, gpu ->
+                            onLaunchGame = { live, mod, gpu, landscape, gamepad ->
                                 if (project == null) {
                                     notifyNoProject()
                                 } else {
@@ -334,7 +334,9 @@ fun GameModStudioApp(
                                             engine = project.engine,
                                             liveTranslate = live,
                                             modOverlay = mod,
-                                            gpuAccel = gpu
+                                            gpuAccel = gpu,
+                                            startLandscape = landscape,
+                                            showGamepad = gamepad
                                         )
                                         context.startActivity(intent)
                                     }

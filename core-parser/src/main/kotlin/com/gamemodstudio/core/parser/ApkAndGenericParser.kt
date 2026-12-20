@@ -133,6 +133,7 @@ class GenericScriptParser(
             name == "build-data.properties" ||
             name == "debugprobeskt.bin" ||
             name == ".gms_stored_entries.txt" ||
+            name == "manualtransfile.json" ||
             name == "runtimeinitializeonloads.json" ||
             name == "scriptingassemblies.json" ||
             name == "boot.config" ||
