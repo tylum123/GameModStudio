@@ -1,0 +1,16 @@
+[package]
+name = "gamemod_core"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust JNI core for zero-lag DXArchive (.wolf), .mps/.dat binary parsing, and large archive extraction on Android."
+
+[lib]
+name = "gamemod_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Phase 1.5/2 dependencies to enable when Rust toolchain + cargo-ndk are installed:
+# jni = "0.21"
+# serde = { version = "1", features = ["derive"] }
+# serde_json = "1"
+# zip = "2"

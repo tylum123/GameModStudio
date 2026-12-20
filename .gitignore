@@ -1,0 +1,30 @@
+# Gradle & Android
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+captures/
+.externalNativeBuild/
+
+# Rust Core
+rust-core/target/
+
+# CodeGraph & Local Databases (NEVER commit)
+.codegraph/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Secrets & Local Env
+.env
+.env.*
+*.jks
+*.keystore
+temp/
+*.apk
+*.aab
