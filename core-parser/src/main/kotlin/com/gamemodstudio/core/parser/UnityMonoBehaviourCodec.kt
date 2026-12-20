@@ -77,7 +77,14 @@ object UnityMonoBehaviourCodec {
         "tmp ", "tmp_", "i2languages", "universalrenderpipeline", "urp", "postprocess",
         "inputaction", "default", "fallback", "shader", "material", "sprite", "font",
         "liberationsans", "notosans", "arial", "roboto", "lightnovel", "linebreaking",
-        "performancetest", "eventsystem", "canvasscaler", "graphicraycaster", "textmeshpro"
+        "performancetest", "eventsystem", "canvasscaler", "graphicraycaster", "textmeshpro",
+        "dropcap", "emojione", "dotween", "globalserialization", "colorcurves", "filmgrain",
+        "bloom", "vignette", "tonemapping", "motionblur", "lensdistortion", "whitebalance",
+        "chromaticaberration", "paniniprojection", "ui/"
+    )
+
+    private val internalNoiseContains = listOf(
+        "sdf", "sprite asset", "style sheet", "vertical", "volumeprofile", "inputsystem"
     )
 
     private val gameplayNameHints = listOf(
@@ -141,10 +148,20 @@ object UnityMonoBehaviourCodec {
         659 to "vector"
     )
 
+    private data class StrippedNamedCandidate(
+        val pathId: Long,
+        val scriptKey: String,
+        val objectName: String,
+        val bodyStart: Int,
+        val payload: ByteArray,
+        val buf: ByteBuffer
+    )
+
     fun extractTables(assetsBytes: ByteArray): List<MonoTable> {
         val parsed = parseHeaderWithTypeTrees(assetsBytes) ?: return emptyList()
         val order = if (parsed.isBigEndianMeta) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
         val tables = mutableListOf<MonoTable>()
+        val strippedCandidates = mutableListOf<StrippedNamedCandidate>()
 
         for (obj in parsed.objects) {
             if (obj.byteSize < 32 || obj.byteSize > 2 * 1024 * 1024) continue
@@ -156,26 +173,177 @@ object UnityMonoBehaviourCodec {
             val bodyStart = headerInfo.second
             if (isInternalEngineNoise(objectName)) continue
 
-            val fields = if (parsed.enableTypeTree && obj.typeTree.isNotEmpty()) {
-                extractWithTypeTree(payload, buf, obj.typeTree)
-            } else {
-                if (objectName.isBlank() || !looksLikeGameplayTableName(objectName)) {
-                    emptyList()
-                } else {
-                    extractStrippedHeuristicFields(payload, buf, bodyStart)
+            if (parsed.enableTypeTree && obj.typeTree.isNotEmpty()) {
+                val fields = extractWithTypeTree(payload, buf, obj.typeTree)
+                if (fields.isNotEmpty()) {
+                    tables += MonoTable(
+                        pathId = obj.pathId,
+                        objectName = objectName.ifBlank { "MonoBehaviour#${obj.pathId}" },
+                        hasTypeTree = true,
+                        fields = fields.take(MAX_FIELDS_PER_OBJECT)
+                    )
+                }
+            } else if (objectName.isNotBlank()) {
+                val scriptFileId = buf.getInt(16)
+                val scriptPathId = buf.getLong(20)
+                val scriptKey = "$scriptFileId:$scriptPathId"
+                if (looksLikeGameplayTableName(objectName)) {
+                    val labeledFields = extractStrippedHeuristicFields(payload, buf, bodyStart)
+                    if (labeledFields.isNotEmpty()) {
+                        tables += MonoTable(
+                            pathId = obj.pathId,
+                            objectName = objectName,
+                            hasTypeTree = false,
+                            fields = labeledFields.take(MAX_FIELDS_PER_OBJECT)
+                        )
+                        continue
+                    }
+                }
+                if (payload.size in 40..512 && scriptPathId != 0L) {
+                    strippedCandidates += StrippedNamedCandidate(
+                        pathId = obj.pathId,
+                        scriptKey = scriptKey,
+                        objectName = objectName,
+                        bodyStart = bodyStart,
+                        payload = payload,
+                        buf = buf
+                    )
+                }
+            }
+        }
+
+        // Cross-object Sibling ScriptableObject Column Analyzer (works on stripped IL2CPP / Unity 6 builds)
+        if (strippedCandidates.isNotEmpty()) {
+            tables += extractSiblingScriptableObjectTables(strippedCandidates)
+        }
+        return tables
+    }
+
+    /**
+     * Groups small named ScriptableObjects that share the exact same `m_Script` (C# class)
+     * and analyzes each 4-byte column across siblings to distinguish real gameplay numbers
+     * (shop prices, stat bonuses, levels) from constant flags, object IDs, and Asset PPtrs.
+     */
+    private fun extractSiblingScriptableObjectTables(
+        candidates: List<StrippedNamedCandidate>
+    ): List<MonoTable> {
+        val result = mutableListOf<MonoTable>()
+        val byScript = candidates.groupBy { it.scriptKey }
+
+        for ((_, group) in byScript) {
+            if (group.size < 3) continue
+            val maxRelCols = group.maxOf { ((it.payload.size - it.bodyStart) / 4).coerceAtMost(24) }
+            if (maxRelCols <= 0) continue
+
+            // Collect values per relative column index across siblings
+            val colValues = Array(maxRelCols) { colIdx ->
+                group.mapNotNull { c ->
+                    val off = c.bodyStart + colIdx * 4
+                    if (off + 4 <= c.payload.size) c.buf.getInt(off) else null
                 }
             }
 
-            if (fields.isNotEmpty()) {
-                tables += MonoTable(
-                    pathId = obj.pathId,
-                    objectName = objectName.ifBlank { "MonoBehaviour#${obj.pathId}" },
-                    hasTypeTree = parsed.enableTypeTree && obj.typeTree.isNotEmpty(),
-                    fields = fields.take(MAX_FIELDS_PER_OBJECT)
-                )
+            // Detect PPtr columns: (fileID == 0 && next column looks like large/internal pathID >= 1500)
+            val pptrCols = HashSet<Int>()
+            for (col in 0 until maxRelCols - 1) {
+                val cur = colValues[col]
+                val nxt = colValues[col + 1]
+                if (cur.size >= 3 && cur.all { it in 0..4 } &&
+                    nxt.size >= 3 && nxt.count { it > 2000 && it % 10 != 0 } >= nxt.size * 2 / 3
+                ) {
+                    pptrCols.add(col)
+                    pptrCols.add(col + 1)
+                }
+            }
+
+            // Detect ID column (column 0 whose values appear inside each sibling's own m_Name, e.g. BathSalt_101 -> 101)
+            val idCols = HashSet<Int>()
+            for (col in 0 until minOf(2, maxRelCols)) {
+                val matchesName = group.count { c ->
+                    val off = c.bodyStart + col * 4
+                    if (off + 4 <= c.payload.size) {
+                        val v = c.buf.getInt(off)
+                        v > 0 && c.objectName.contains(v.toString())
+                    } else false
+                }
+                if (matchesName >= group.size / 2) {
+                    idCols.add(col)
+                }
+            }
+
+            // Detect Shop Price column: varying round integers >= 10 (e.g. 100, 300, 1000, 2000, 6000, 15000)
+            var priceCol = -1
+            for (col in 0 until maxRelCols) {
+                if (col in pptrCols || col in idCols) continue
+                val vals = colValues[col].filter { it > 0 }
+                if (vals.size >= 3 && vals.distinct().size >= 2) {
+                    val roundCount = vals.count { it in 10..1_000_000 && (it % 10 == 0 || it % 5 == 0) }
+                    val maxVal = vals.maxOrNull() ?: 0
+                    if (roundCount == vals.size && maxVal >= 100 && col <= 4) {
+                        priceCol = col
+                        break
+                    }
+                }
+            }
+
+            // Determine other varying gameplay stat columns (non-PPtr, non-ID, non-constant, clean small-to-medium ints)
+            val statCols = mutableListOf<Int>()
+            for (col in 0 until maxRelCols) {
+                if (col == priceCol || col in pptrCols || col in idCols) continue
+                val vals = colValues[col]
+                if (vals.size < 2 || vals.distinct().size < 2) continue
+                val positiveVals = vals.filter { it > 0 }
+                if (positiveVals.isEmpty()) continue
+                val allPlausible = vals.all { it in 0..500_000 }
+                val hasMeaningfulRange = (positiveVals.maxOrNull() ?: 0) >= 5
+                if (allPlausible && hasMeaningfulRange) {
+                    statCols += col
+                }
+            }
+
+            if (priceCol < 0 && statCols.isEmpty()) continue
+
+            for (c in group) {
+                val fields = mutableListOf<MonoField>()
+                if (priceCol >= 0) {
+                    val off = c.bodyStart + priceCol * 4
+                    if (off + 4 <= c.payload.size) {
+                        val v = c.buf.getInt(off)
+                        if (v > 0) {
+                            fields += MonoField(
+                                fieldPath = "price",
+                                byteOffset = off,
+                                dataType = ValueDataType.INT,
+                                currentValue = v.toString()
+                            )
+                        }
+                    }
+                }
+                for ((sIdx, col) in statCols.take(4).withIndex()) {
+                    val off = c.bodyStart + col * 4
+                    if (off + 4 <= c.payload.size) {
+                        val v = c.buf.getInt(off)
+                        if (v > 0) {
+                            fields += MonoField(
+                                fieldPath = "stat${sIdx + 1}",
+                                byteOffset = off,
+                                dataType = ValueDataType.INT,
+                                currentValue = v.toString()
+                            )
+                        }
+                    }
+                }
+                if (fields.isNotEmpty()) {
+                    result += MonoTable(
+                        pathId = c.pathId,
+                        objectName = c.objectName,
+                        hasTypeTree = false,
+                        fields = fields
+                    )
+                }
             }
         }
-        return tables
+        return result
     }
 
     /**
@@ -440,7 +608,8 @@ object UnityMonoBehaviourCodec {
     private fun isInternalEngineNoise(name: String): Boolean {
         if (name.isBlank()) return false
         val lower = name.lowercase()
-        return internalNoisePrefixes.any { lower.startsWith(it) || lower.contains("sdf") }
+        return internalNoisePrefixes.any { lower.startsWith(it) } ||
+            internalNoiseContains.any { lower.contains(it) }
     }
 
     private fun looksLikeGameplayTableName(name: String): Boolean {

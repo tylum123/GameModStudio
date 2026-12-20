@@ -123,6 +123,101 @@ class UnityMonoBehaviourCodecTest {
         assertEquals("9999", reloaded.fields.first { it.byteOffset == ironVal.byteOffset }.currentValue)
     }
 
+    @Test
+    fun `detects shop price and stat columns across stripped sibling ScriptableObjects and excludes DropCap noise`() {
+        val objs = listOf(
+            // Real Unity IL2CPP sibling ScriptableObjects sharing scriptPathId=2304 (e.g. BathSalt/Shop items)
+            15672L to buildSmallScriptableObject(2304L, "BathSalt_101", intArrayOf(101, 1, 100, 0, 1, 2, 0)),
+            15673L to buildSmallScriptableObject(2304L, "BathSalt_102", intArrayOf(102, 1, 300, 0, 2, 2, 0)),
+            15674L to buildSmallScriptableObject(2304L, "BathSalt_103", intArrayOf(103, 1, 1000, 0, 2, 2, 2, 110, 50)),
+            15675L to buildSmallScriptableObject(2304L, "BathSalt_104", intArrayOf(104, 1, 15000, 171, 2, 4, 2, 110, 400)),
+            // Noise TMP SpriteAsset that must be excluded
+            15663L to buildSmallScriptableObject(999L, "DropCap Numbers", intArrayOf(1, 2, 50, 100))
+        )
+        val assetsBytes = buildSyntheticMultiStrippedAssets(objs)
+
+        val tables = UnityMonoBehaviourCodec.extractTables(assetsBytes)
+        assertTrue("DropCap Numbers must be filtered out", tables.none { it.objectName == "DropCap Numbers" })
+        assertEquals(4, tables.size)
+
+        val bs104 = tables.first { it.objectName == "BathSalt_104" }
+        val priceField = bs104.fields.firstOrNull { it.fieldPath.contains("price", ignoreCase = true) }
+        assertNotNull("Expected auto-detected price column on BathSalt_104", priceField)
+        assertEquals("15000", priceField!!.currentValue)
+
+        // Patch all detected shop prices to 1 and verify exact round-trip
+        val edits = tables.associate { tbl ->
+            val pf = tbl.fields.first { it.fieldPath.contains("price", ignoreCase = true) }
+            tbl.pathId to listOf(UnityMonoBehaviourCodec.FieldEdit(pf.byteOffset, ValueDataType.INT, "1"))
+        }
+        val patched = UnityMonoBehaviourCodec.patchAssetsFields(assetsBytes, edits)
+        assertNotNull(patched)
+        assertEquals(assetsBytes.size, patched!!.size)
+
+        // Verify exact in-place int32 write = 1 at every sibling's price byteOffset
+        for (tbl in tables) {
+            val pf = tbl.fields.first { it.fieldPath.contains("price", ignoreCase = true) }
+            val (rawBytes, order) = UnitySerializedAssetsCodec.extractRawObjectBytes(patched, tbl.pathId)!!
+            assertEquals(1, ByteBuffer.wrap(rawBytes).order(order).getInt(pf.byteOffset))
+        }
+    }
+
+    private fun buildSmallScriptableObject(scriptPathId: Long, objectName: String, ints: IntArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(leInt(0)); out.write(leLong(0L))
+        out.write(1); out.write(0); out.write(0); out.write(0)
+        out.write(leInt(1)); out.write(leLong(scriptPathId))
+        writeAlignedString(out, objectName)
+        for (v in ints) out.write(leInt(v))
+        return out.toByteArray()
+    }
+
+    private fun buildSyntheticMultiStrippedAssets(items: List<Pair<Long, ByteArray>>): ByteArray {
+        val meta = ByteArrayOutputStream()
+        meta.write("6000.0.60f1\u0000".toByteArray(Charsets.UTF_8))
+        meta.write(leInt(13))
+        meta.write(0) // enableTypeTree = false
+        meta.write(leInt(1)) // typeCount = 1
+        meta.write(leInt(114))
+        meta.write(0)
+        meta.write(leShort(0))
+        meta.write(ByteArray(16))
+        meta.write(ByteArray(16))
+        meta.write(leInt(items.size))
+        var runningOffset = 0L
+        for ((pid, payload) in items) {
+            while (meta.size() % 4 != 0) meta.write(0)
+            meta.write(leLong(pid))
+            meta.write(leLong(runningOffset))
+            meta.write(leInt(payload.size))
+            meta.write(leInt(0))
+            runningOffset += align4(payload.size)
+        }
+        meta.write(leInt(0)); meta.write(leInt(0)); meta.write(leInt(0)); meta.write(0)
+
+        val metaBytes = meta.toByteArray()
+        val dataOffset = ((48 + metaBytes.size + 15) and 15.inv()).toLong()
+        val body = ByteArrayOutputStream()
+        for ((_, payload) in items) {
+            body.write(payload)
+            repeat(align4(payload.size) - payload.size) { body.write(0) }
+        }
+        val bodyBytes = body.toByteArray()
+        val fileSize = dataOffset + bodyBytes.size
+
+        val header = ByteArrayOutputStream()
+        header.write(beInt(0)); header.write(beInt(0)); header.write(beInt(22)); header.write(beInt(0))
+        header.write(0); header.write(ByteArray(3))
+        header.write(beInt(metaBytes.size))
+        header.write(beLong(fileSize))
+        header.write(beLong(dataOffset))
+        header.write(beLong(0L))
+        header.write(metaBytes)
+        while (header.size() < dataOffset.toInt()) header.write(0)
+        header.write(bodyBytes)
+        return header.toByteArray()
+    }
+
     // --- Synthetic Unity SerializedFile v22 builders for deterministic testing ---
 
     private fun align4(n: Int): Int = (n + 3) and 3.inv()
