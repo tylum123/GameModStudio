@@ -8,7 +8,11 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.gamemodstudio.app.data.GameModRepository
 import com.gamemodstudio.app.data.ImportProgress
+import com.gamemodstudio.app.data.ShizukuSaveBridge
 import com.gamemodstudio.app.data.StudioPreferences
+import com.gamemodstudio.feature.exporter.AndroidPortBuilder
+import com.gamemodstudio.feature.exporter.BinaryAxmlPatcher
+import java.io.File
 import com.gamemodstudio.core.db.GameModDatabase
 import com.gamemodstudio.core.model.EventNode
 import com.gamemodstudio.core.model.GameProject
@@ -48,8 +52,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class SaveEditorUiState(
-    val sourceUri: Uri,
+    val sourceUri: Uri? = null,
+    val androidDataPath: String? = null,
+    val originalBytes: ByteArray = ByteArray(0),
+    val tempSqliteFile: File? = null,
+    val hasBackup: Boolean = false,
     val decoded: UniversalSaveCodec.DecodedUniversalSave
+)
+
+data class PendingPortConfig(
+    val profile: AndroidPortBuilder.PortProfile,
+    val appLabel: String,
+    val packageName: String,
+    val orientation: String = "landscape",
+    val showGamepad: Boolean = true,
+    val byoTemplateApkUri: Uri? = null
 )
 
 data class RawFileEditorUiState(
@@ -89,6 +106,12 @@ data class StudioUiState(
     val injectInGameModMenu: Boolean = true,
     val byoWoditorInstalled: Boolean = false,
     val saveEditorState: SaveEditorUiState? = null,
+    val showSaveHubSheet: Boolean = false,
+    val shizukuStatus: ShizukuSaveBridge.ShizukuStatus = ShizukuSaveBridge.ShizukuStatus.NOT_INSTALLED,
+    val discoveredSaves: List<ShizukuSaveBridge.DiscoveredSaveFile> = emptyList(),
+    val isScanningSaves: Boolean = false,
+    val isPortingApk: Boolean = false,
+    val pendingPortConfig: PendingPortConfig? = null,
     val rawFileEditorState: RawFileEditorUiState? = null
 )
 
@@ -726,11 +749,89 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openSaveHub(packageFilter: String? = null) {
+        val status = repository.shizukuBridge.getStatus()
+        _uiState.update { it.copy(showSaveHubSheet = true, shizukuStatus = status, isScanningSaves = true) }
+        viewModelScope.launch {
+            val found = repository.discoverAndroidDataSaves(packageFilter)
+            _uiState.update {
+                it.copy(
+                    shizukuStatus = repository.shizukuBridge.getStatus(),
+                    discoveredSaves = found,
+                    isScanningSaves = false
+                )
+            }
+        }
+    }
+
+    fun dismissSaveHub() {
+        _uiState.update { it.copy(showSaveHubSheet = false) }
+    }
+
+    fun requestShizukuPermission() {
+        val requested = repository.shizukuBridge.requestPermission()
+        if (!requested) {
+            _messages.tryEmit("Hãy mở app Shizuku và bật dịch vụ Shizuku trước.")
+        } else {
+            _messages.tryEmit("Đã gửi yêu cầu cấp quyền Shizuku — sau khi đồng ý hãy bấm Quét lại.")
+        }
+        _uiState.update { it.copy(shizukuStatus = repository.shizukuBridge.getStatus()) }
+    }
+
+    fun openAndroidDataSaveForEdit(savePath: String) {
+        viewModelScope.launch {
+            repository.loadSaveFromAndroidDataPath(savePath)
+                .onSuccess { payload ->
+                    _uiState.update {
+                        it.copy(
+                            showSaveHubSheet = false,
+                            saveEditorState = SaveEditorUiState(
+                                sourceUri = null,
+                                androidDataPath = savePath,
+                                originalBytes = payload.originalBytes,
+                                tempSqliteFile = payload.tempFile,
+                                hasBackup = repository.shizukuBridge.hasBackupFor(savePath),
+                                decoded = payload.decoded
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Không đọc được Save ($savePath): ${err.message}")
+                }
+        }
+    }
+
+    fun restoreAndroidDataSaveBackup(savePath: String) {
+        viewModelScope.launch {
+            repository.restoreAndroidDataSaveBackup(savePath)
+                .onSuccess {
+                    _messages.tryEmit("Đã khôi phục file Save về bản gốc (.bak) an toàn!")
+                    openSaveHub()
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Lỗi khôi phục backup: ${err.message}")
+                }
+        }
+    }
+
     fun openSaveFileForEdit(uri: Uri) {
         viewModelScope.launch {
             repository.loadSaveFromUri(uri)
-                .onSuccess { decoded ->
-                    _uiState.update { it.copy(saveEditorState = SaveEditorUiState(uri, decoded)) }
+                .onSuccess { payload ->
+                    _uiState.update {
+                        it.copy(
+                            showSaveHubSheet = false,
+                            saveEditorState = SaveEditorUiState(
+                                sourceUri = uri,
+                                androidDataPath = null,
+                                originalBytes = payload.originalBytes,
+                                tempSqliteFile = payload.tempFile,
+                                hasBackup = false,
+                                decoded = payload.decoded
+                            )
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _messages.tryEmit("Không giải mã được file Save: ${err.message}")
@@ -746,24 +847,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val editorState = _uiState.value.saveEditorState ?: return
         viewModelScope.launch {
-            repository.writeEditedSaveToUri(
-                uri = editorState.sourceUri,
-                decoded = editorState.decoded,
-                updatedFields = updatedFields,
-                newGold = newGold,
-                switches = updatedSwitches,
-                variables = updatedVariables
-            ).onSuccess {
-                _uiState.update { it.copy(saveEditorState = null) }
-                _messages.tryEmit("Đã lưu file Save (${editorState.decoded.format.label}) thành công!")
-            }.onFailure { err ->
-                _messages.tryEmit("Lỗi ghi file Save: ${err.message}")
+            val androidPath = editorState.androidDataPath
+            if (androidPath != null) {
+                repository.writeEditedSaveToAndroidDataPath(
+                    savePath = androidPath,
+                    originalBytes = editorState.originalBytes,
+                    decoded = editorState.decoded,
+                    tempSqliteFile = editorState.tempSqliteFile,
+                    updatedFields = updatedFields,
+                    newGold = newGold,
+                    switches = updatedSwitches,
+                    variables = updatedVariables
+                ).onSuccess {
+                    _uiState.update { it.copy(saveEditorState = null) }
+                    _messages.tryEmit("Đã ghi file Save qua Shizuku/Android/data và tự tạo bản sao lưu gốc (.bak)!")
+                }.onFailure { err ->
+                    _messages.tryEmit("Lỗi ghi file Save: ${err.message}")
+                }
+            } else {
+                val uri = editorState.sourceUri ?: return@launch
+                repository.writeEditedSaveToUri(
+                    uri = uri,
+                    decoded = editorState.decoded,
+                    tempSqliteFile = editorState.tempSqliteFile,
+                    updatedFields = updatedFields,
+                    newGold = newGold,
+                    switches = updatedSwitches,
+                    variables = updatedVariables
+                ).onSuccess {
+                    _uiState.update { it.copy(saveEditorState = null) }
+                    _messages.tryEmit("Đã lưu file Save (${editorState.decoded.format.label}) thành công!")
+                }.onFailure { err ->
+                    _messages.tryEmit("Lỗi ghi file Save: ${err.message}")
+                }
             }
         }
     }
 
     fun dismissSaveEditor() {
+        _uiState.value.saveEditorState?.tempSqliteFile?.delete()
         _uiState.update { it.copy(saveEditorState = null) }
+    }
+
+    fun preparePortConfigForProject(project: GameProject): PendingPortConfig {
+        val ws = File(project.internalWorkspacePath)
+        val profile = AndroidPortBuilder.suggestProfile(project.engine, ws)
+        return PendingPortConfig(
+            profile = profile,
+            appLabel = "${project.name} VN",
+            packageName = BinaryAxmlPatcher.buildSafePackageName(project.name)
+        )
+    }
+
+    fun setPendingPortConfig(config: PendingPortConfig?) {
+        _uiState.update { it.copy(pendingPortConfig = config) }
+    }
+
+    fun executePortToStandaloneApk(destinationApkUri: Uri) {
+        val projectId = _uiState.value.activeProjectId ?: return
+        val cfg = _uiState.value.pendingPortConfig ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPortingApk = true) }
+            repository.portPcProjectToStandaloneApk(
+                projectId = projectId,
+                destinationApkUri = destinationApkUri,
+                profile = cfg.profile,
+                appLabel = cfg.appLabel,
+                packageName = cfg.packageName,
+                orientation = cfg.orientation,
+                showGamepad = cfg.showGamepad,
+                byoTemplateApkUri = cfg.byoTemplateApkUri
+            ).onSuccess { res ->
+                _uiState.update { it.copy(isPortingApk = false, pendingPortConfig = null) }
+                _messages.tryEmit("Đã build & ký APK độc lập (${res.appLabel} • ${res.packageName}) thành công!")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isPortingApk = false) }
+                _messages.tryEmit("Lỗi Port PC → APK: ${err.message}")
+            }
+        }
     }
 
     fun prepareLiveRun(projectId: String, onReady: () -> Unit) {

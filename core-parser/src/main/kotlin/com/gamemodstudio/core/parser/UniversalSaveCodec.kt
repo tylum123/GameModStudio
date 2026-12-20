@@ -12,9 +12,15 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLDecoder
 import java.util.Base64
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import java.util.zip.InflaterInputStream
 
 /**
  * Multi-engine Universal Save File Editor supporting:
@@ -35,7 +41,11 @@ object UniversalSaveCodec {
         UNITY_PLAYERPREFS_XML("Unity PlayerPrefs XML"),
         UNITY_OR_GENERIC_JSON("Unity / Easy Save 3 / JSON"),
         BASE64_JSON("Base64 JSON Save (Unity/Godot)"),
-        GODOT_CFG_INI("Godot / INI Config Save")
+        GZIP_JSON("GZip JSON Save (Unity/Godot/Indie)"),
+        ZLIB_JSON("Zlib JSON Save (Unity/Indie)"),
+        BASE64_GZIP_JSON("Base64+GZip JSON Save (Unity/Godot)"),
+        GODOT_CFG_INI("Godot / INI Config Save"),
+        SQLITE_TABLE("SQLite Save Database (.db/.sqlite)")
     }
 
     data class SaveField(
@@ -112,7 +122,37 @@ object UniversalSaveCodec {
             )
         }
 
-        // 4. Base64-encoded JSON save (Unity / Godot)
+        // 4. Binary GZip-compressed JSON (0x1F 0x8B)
+        val gzipJson = tryDecodeGzipJson(rawBytes)
+        if (gzipJson != null) {
+            return DecodedUniversalSave(
+                format = UniversalFormat.GZIP_JSON,
+                rawText = gzipJson,
+                fields = extractJsonFields(gzipJson)
+            )
+        }
+
+        // 4b. Binary Zlib-compressed JSON (0x78 ...)
+        val zlibJson = tryDecodeZlibJson(rawBytes)
+        if (zlibJson != null) {
+            return DecodedUniversalSave(
+                format = UniversalFormat.ZLIB_JSON,
+                rawText = zlibJson,
+                fields = extractJsonFields(zlibJson)
+            )
+        }
+
+        // 4c. Base64-wrapped GZip JSON ("H4sI...")
+        val b64GzipJson = tryDecodeBase64GzipJson(trimmed)
+        if (b64GzipJson != null) {
+            return DecodedUniversalSave(
+                format = UniversalFormat.BASE64_GZIP_JSON,
+                rawText = b64GzipJson,
+                fields = extractJsonFields(b64GzipJson)
+            )
+        }
+
+        // 4d. Base64-encoded JSON save (Unity / Godot)
         val base64Decoded = tryDecodeBase64Json(trimmed)
         if (base64Decoded != null) {
             return DecodedUniversalSave(
@@ -170,7 +210,21 @@ object UniversalSaveCodec {
                 val updatedJson = applyJsonUpdates(decoded.rawText, updatedFields)
                 Base64.getEncoder().encodeToString(updatedJson.toByteArray(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
             }
+            UniversalFormat.GZIP_JSON -> {
+                val updatedJson = applyJsonUpdates(decoded.rawText, updatedFields)
+                gzipCompress(updatedJson.toByteArray(Charsets.UTF_8))
+            }
+            UniversalFormat.ZLIB_JSON -> {
+                val updatedJson = applyJsonUpdates(decoded.rawText, updatedFields)
+                zlibCompress(updatedJson.toByteArray(Charsets.UTF_8))
+            }
+            UniversalFormat.BASE64_GZIP_JSON -> {
+                val updatedJson = applyJsonUpdates(decoded.rawText, updatedFields)
+                val gz = gzipCompress(updatedJson.toByteArray(Charsets.UTF_8))
+                Base64.getEncoder().encodeToString(gz).toByteArray(Charsets.UTF_8)
+            }
             UniversalFormat.GODOT_CFG_INI -> encodeCfgIni(decoded.rawText, updatedFields).toByteArray(Charsets.UTF_8)
+            UniversalFormat.SQLITE_TABLE -> decoded.rawText.toByteArray(Charsets.UTF_8)
             UniversalFormat.RPG_MAKER_MV, UniversalFormat.RPG_MAKER_MZ -> {
                 val patchedJson = if (updatedFields.isNotEmpty()) applyJsonUpdates(decoded.rawText, updatedFields) else decoded.rawText
                 val rpgFmt = decoded.rpgSave?.format ?: RpgMakerSaveCodec.SaveFormat.MV_LZSTRING_BASE64
@@ -438,6 +492,40 @@ object UniversalSaveCodec {
         }.getOrNull() ?: return null
         return if (decoded.startsWith("{") && decoded.endsWith("}")) decoded else null
     }
+
+    private fun tryDecodeGzipJson(rawBytes: ByteArray): String? {
+        if (rawBytes.size < 18 || rawBytes[0] != 0x1F.toByte() || rawBytes[1] != 0x8B.toByte()) return null
+        val text = runCatching {
+            GZIPInputStream(ByteArrayInputStream(rawBytes)).use { it.readBytes().toString(Charsets.UTF_8).trim() }
+        }.getOrNull() ?: return null
+        return if ((text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"))) text else null
+    }
+
+    private fun tryDecodeZlibJson(rawBytes: ByteArray): String? {
+        if (rawBytes.size < 8 || rawBytes[0] != 0x78.toByte()) return null
+        val b1 = rawBytes[1].toInt() and 0xFF
+        if (b1 != 0x01 && b1 != 0x5E && b1 != 0x9C && b1 != 0xDA) return null
+        val text = runCatching {
+            InflaterInputStream(ByteArrayInputStream(rawBytes)).use { it.readBytes().toString(Charsets.UTF_8).trim() }
+        }.getOrNull() ?: return null
+        return if ((text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"))) text else null
+    }
+
+    private fun tryDecodeBase64GzipJson(trimmed: String): String? {
+        if (trimmed.length < 20 || trimmed.contains(' ') || trimmed.contains('\n')) return null
+        val raw = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return null
+        return tryDecodeGzipJson(raw)
+    }
+
+    private fun gzipCompress(data: ByteArray): ByteArray =
+        ByteArrayOutputStream().also { baos ->
+            GZIPOutputStream(baos).use { it.write(data) }
+        }.toByteArray()
+
+    private fun zlibCompress(data: ByteArray): ByteArray =
+        ByteArrayOutputStream().also { baos ->
+            DeflaterOutputStream(baos).use { it.write(data) }
+        }.toByteArray()
 
     private fun isPriority(label: String): Boolean {
         val low = label.lowercase()

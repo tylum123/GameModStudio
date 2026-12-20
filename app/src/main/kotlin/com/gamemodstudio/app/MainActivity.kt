@@ -73,6 +73,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gamemodstudio.app.data.ShizukuSaveBridge
+import com.gamemodstudio.feature.exporter.AndroidPortBuilder
+import com.gamemodstudio.feature.exporter.BinaryAxmlPatcher
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.gamemodstudio.app.data.ImportProgress
 import com.gamemodstudio.app.ui.ProjectsDashboardScreen
@@ -180,6 +183,19 @@ fun GameModStudioApp(
             ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
         ) { uri -> uri?.let { viewModel.repackAndSignApk(it) } }
 
+        val pickByoTemplateApkLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            val current = uiState.pendingPortConfig
+            if (uri != null && current != null) {
+                viewModel.setPendingPortConfig(current.copy(byoTemplateApkUri = uri))
+            }
+        }
+
+        val exportPortedApkLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+        ) { uri -> uri?.let { viewModel.executePortToStandaloneApk(it) } }
+
         fun notifyNoProject() {
             scope.launch {
                 snackbarHostState.showSnackbar("Hãy nhập dự án hoặc bấm biểu tượng bình thí nghiệm để nạp Demo trước.")
@@ -284,7 +300,7 @@ fun GameModStudioApp(
                             onSelectedCategoryChange = viewModel::setModderCategoryFilter,
                             onOverrideValue = viewModel::overrideValue,
                             onBatchMultiply = viewModel::batchMultiply,
-                            onOpenSaveEditor = { openSaveFileLauncher.launch(arrayOf("*/*")) },
+                            onOpenSaveEditor = { viewModel.openSaveHub() },
                             hasActiveProject = project != null,
                             projectEngine = project?.engine ?: GameEngine.UNKNOWN,
                             quickModItems = quickModItems,
@@ -337,6 +353,11 @@ fun GameModStudioApp(
                                 if (project == null) notifyNoProject()
                                 else exportSignedApkLauncher.launch("${project.name.replace(' ', '_')}_modded.apk")
                             },
+                            onOpenPortPcToApk = {
+                                if (project == null) notifyNoProject()
+                                else viewModel.setPendingPortConfig(viewModel.preparePortConfigForProject(project))
+                            },
+                            isPortingApk = uiState.isPortingApk,
                             contentPadding = bottomSpace
                         )
                     }
@@ -500,7 +521,44 @@ fun GameModStudioApp(
             )
         }
 
-        // Save File Editor Sheet (.rpgsave / .rmmzsave)
+        // Shizuku & SAF Save Hub Sheet
+        if (uiState.showSaveHubSheet) {
+            SaveHubBottomSheet(
+                shizukuStatus = uiState.shizukuStatus,
+                discoveredSaves = uiState.discoveredSaves,
+                isScanning = uiState.isScanningSaves,
+                onRequestShizuku = viewModel::requestShizukuPermission,
+                onRescan = { viewModel.openSaveHub(it) },
+                onSelectAndroidSave = viewModel::openAndroidDataSaveForEdit,
+                onRestoreBackup = viewModel::restoreAndroidDataSaveBackup,
+                onPickManualSafFile = {
+                    viewModel.dismissSaveHub()
+                    openSaveFileLauncher.launch(arrayOf("*/*"))
+                },
+                onDismiss = viewModel::dismissSaveHub
+            )
+        }
+
+        // PC-to-Android Standalone APK Port Builder Dialog
+        val portConfig = uiState.pendingPortConfig
+        if (portConfig != null) {
+            PortPcToApkDialog(
+                config = portConfig,
+                isBuilding = uiState.isPortingApk,
+                byoWoditorInstalled = uiState.byoWoditorInstalled,
+                onUpdateConfig = viewModel::setPendingPortConfig,
+                onPickByoTemplateApk = {
+                    pickByoTemplateApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                },
+                onDismiss = { viewModel.setPendingPortConfig(null) },
+                onStartBuild = {
+                    val safeFileName = "${portConfig.appLabel.replace(Regex("[^A-Za-z0-9._-]+"), "_")}_AndroidPort.apk"
+                    exportPortedApkLauncher.launch(safeFileName)
+                }
+            )
+        }
+
+        // Save File Editor Sheet (.rpgsave / .rmmzsave / JSON / GZip / Zlib / PlayerPrefs / SQLite)
         val saveState = uiState.saveEditorState
         if (saveState != null) {
             SaveEditorBottomSheet(
@@ -1334,6 +1392,287 @@ private fun GlassBottomNavigationBar(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SaveHubBottomSheet(
+    shizukuStatus: ShizukuSaveBridge.ShizukuStatus,
+    discoveredSaves: List<ShizukuSaveBridge.DiscoveredSaveFile>,
+    isScanning: Boolean,
+    onRequestShizuku: () -> Unit,
+    onRescan: (String?) -> Unit,
+    onSelectAndroidSave: (String) -> Unit,
+    onRestoreBackup: (String) -> Unit,
+    onPickManualSafFile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var filterPkg by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = StudioPalette.SurfaceElevated
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Universal Save Hub (Shizuku + SAF)",
+                style = MaterialTheme.typography.titleMedium,
+                color = StudioPalette.TextPrimary
+            )
+            Text(
+                text = "Hỗ trợ RPG Maker, Unity PlayerPrefs/JSON/ES3/GZip/Zlib, Godot .cfg và SQLite .db — luôn tự sao lưu bản gốc (.bak) trước khi ghi.",
+                style = MaterialTheme.typography.bodySmall,
+                color = StudioPalette.TextSecondary
+            )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StudioPalette.SurfaceCard,
+                border = BorderStroke(1.dp, StudioPalette.BorderSubtle)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = shizukuStatus.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (shizukuStatus == ShizukuSaveBridge.ShizukuStatus.READY) {
+                            StudioPalette.StatusSuccess
+                        } else {
+                            StudioPalette.StatusWarning
+                        }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (shizukuStatus == ShizukuSaveBridge.ShizukuStatus.PERMISSION_REQUIRED) {
+                            Button(
+                                onClick = onRequestShizuku,
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.AccentCyan)
+                            ) {
+                                Text("Cấp quyền Shizuku", color = StudioPalette.CanvasDeep)
+                            }
+                        }
+                        OutlinedButton(onClick = { onRescan(filterPkg.ifBlank { null }) }) {
+                            Text(if (isScanning) "Đang quét..." else "Quét Android/data", color = StudioPalette.TextPrimary)
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = filterPkg,
+                onValueChange = { filterPkg = it },
+                label = { Text("Lọc theo tên gói game (vd: Nekomimi, rpg...)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (isScanning) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = StudioPalette.AccentCyan)
+            } else if (discoveredSaves.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(210.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(discoveredSaves, key = { it.absolutePath }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = StudioPalette.SurfaceCard,
+                            border = BorderStroke(1.dp, StudioPalette.BorderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectAndroidSave(item.absolutePath) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = StudioPalette.TextPrimary
+                                    )
+                                    Text(
+                                        text = item.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioPalette.TextMuted
+                                    )
+                                }
+                                if (item.hasBackup) {
+                                    TextButton(onClick = { onRestoreBackup(item.absolutePath) }) {
+                                        Text("Khôi phục .bak", color = StudioPalette.StatusWarning)
+                                    }
+                                }
+                                Text("Sửa", style = MaterialTheme.typography.labelMedium, color = StudioPalette.AccentCyan)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Chưa thấy file save nào trong Android/data. Bạn có thể cấp quyền Shizuku hoặc chọn file Save thủ công bên dưới.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioPalette.TextMuted
+                )
+            }
+
+            Button(
+                onClick = onPickManualSafFile,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.AccentCyan)
+            ) {
+                Text("Chọn file Save thủ công từ máy (SAF)", color = StudioPalette.CanvasDeep)
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun PortPcToApkDialog(
+    config: PendingPortConfig,
+    isBuilding: Boolean,
+    byoWoditorInstalled: Boolean,
+    onUpdateConfig: (PendingPortConfig) -> Unit,
+    onPickByoTemplateApk: () -> Unit,
+    onDismiss: () -> Unit,
+    onStartBuild: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isBuilding) onDismiss() },
+        containerColor = StudioPalette.SurfaceElevated,
+        title = { Text("Port Game PC → APK độc lập", color = StudioPalette.TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Đóng gói thư mục game PC (đã gộp bản dịch & mod) thành file APK cài riêng ngoài màn hình chính không xung đột gói.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioPalette.TextSecondary
+                )
+
+                Text("Chọn Engine Port:", style = MaterialTheme.typography.labelMedium, color = StudioPalette.AccentCyan)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(AndroidPortBuilder.PortProfile.entries) { p ->
+                        val shortLabel = when (p) {
+                            AndroidPortBuilder.PortProfile.RPG_MAKER_MV_MZ -> "RPG Maker MV/MZ"
+                            AndroidPortBuilder.PortProfile.WOLF_RPG_WASM -> "WOLF (woditor)"
+                            AndroidPortBuilder.PortProfile.HTML5_NWJS -> "HTML5 / NW.js"
+                            AndroidPortBuilder.PortProfile.EASYRPG_WASM -> "RM2K/2K3 WASM"
+                            AndroidPortBuilder.PortProfile.GODOT_PCK_NATIVE -> "Godot PCK (BYO)"
+                            AndroidPortBuilder.PortProfile.RENPY_NATIVE -> "Ren'Py (BYO)"
+                        }
+                        FilterChip(
+                            selected = config.profile == p,
+                            onClick = { onUpdateConfig(config.copy(profile = p)) },
+                            label = { Text(shortLabel) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = config.appLabel,
+                    onValueChange = { label ->
+                        onUpdateConfig(
+                            config.copy(
+                                appLabel = label,
+                                packageName = BinaryAxmlPatcher.buildSafePackageName(label)
+                            )
+                        )
+                    },
+                    label = { Text("Tên App trên điện thoại (hỗ trợ Tiếng Việt)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = config.packageName,
+                    onValueChange = { pkg -> onUpdateConfig(config.copy(packageName = pkg)) },
+                    label = { Text("Package ID duy nhất (tránh xung đột gói)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!config.profile.requiresByoTemplateApk) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Hiện tay cầm ảo (D-Pad / OK / ESC)", color = StudioPalette.TextPrimary, style = MaterialTheme.typography.bodySmall)
+                        Switch(
+                            checked = config.showGamepad,
+                            onCheckedChange = { onUpdateConfig(config.copy(showGamepad = it)) }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("landscape" to "Màn hình ngang", "portrait" to "Màn hình dọc", "sensor" to "Tự xoay").forEach { (key, title) ->
+                            FilterChip(
+                                selected = config.orientation == key,
+                                onClick = { onUpdateConfig(config.copy(orientation = key)) },
+                                label = { Text(title) }
+                            )
+                        }
+                    }
+                }
+
+                if (config.profile.requiresByoWasmRuntime && !byoWoditorInstalled) {
+                    Text(
+                        text = "Lưu ý: Profile này cần bạn nạp trước gói ZIP WASM Runtime (vd: Browser Woditor) ở thẻ Runtime bên trên.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioPalette.StatusWarning
+                    )
+                }
+
+                if (config.profile.requiresByoTemplateApk) {
+                    OutlinedButton(
+                        onClick = onPickByoTemplateApk,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (config.byoTemplateApkUri != null) {
+                                "Đã chọn Template APK (bấm để đổi)"
+                            } else {
+                                "Chọn Template APK chính chủ (Godot / Ren'Py)"
+                            },
+                            color = StudioPalette.AccentCyan
+                        )
+                    }
+                }
+
+                if (isBuilding) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = StudioPalette.StatusSuccess)
+                    Text("Đang đóng gói, patch AXML & ký số APK v2...", style = MaterialTheme.typography.labelSmall, color = StudioPalette.AccentCyan)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isBuilding && (!config.profile.requiresByoTemplateApk || config.byoTemplateApkUri != null),
+                onClick = onStartBuild,
+                colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.StatusSuccess)
+            ) {
+                Text("Build & Ký APK", color = StudioPalette.CanvasDeep)
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !isBuilding, onClick = onDismiss) {
+                Text("Đóng", color = StudioPalette.TextMuted)
+            }
+        }
+    )
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFF0B0E14, widthDp = 390, heightDp = 844)

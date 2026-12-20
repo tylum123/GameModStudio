@@ -58,6 +58,8 @@ fun PlayAndExportScreen(
     onExportManualTransJson: () -> Unit,
     onExportPatchedFolder: () -> Unit,
     onRepackAndSignApk: () -> Unit,
+    onOpenPortPcToApk: () -> Unit = {},
+    isPortingApk: Boolean = false,
     isWebRunnable: Boolean = true,
     injectInGameModMenu: Boolean = true,
     onInjectInGameModMenuChange: (Boolean) -> Unit = {},
@@ -273,6 +275,13 @@ fun PlayAndExportScreen(
                     subtitle = "Tự động căn chỉnh zipalign + ký số để cài trực tiếp",
                     accent = StudioPalette.StatusSuccess,
                     onClick = onRepackAndSignApk
+                )
+                ExportActionButton(
+                    icon = Icons.Rounded.UploadFile,
+                    title = if (isPortingApk) "Đang build APK độc lập..." else "Port Game PC → APK độc lập (Cài ngoài màn hình)",
+                    subtitle = "RPG Maker MV/MZ, WOLF (woditor.wasm), HTML5/NW.js, EasyRPG, Godot (.pck/.exe) & Ren'Py — tự đổi tên gói + ký v2",
+                    accent = StudioPalette.StatusWarning,
+                    onClick = { if (!isPortingApk) onOpenPortPcToApk() }
                 )
             }
         }

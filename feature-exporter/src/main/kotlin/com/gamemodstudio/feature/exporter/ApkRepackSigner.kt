@@ -143,8 +143,11 @@ class ApkRepackSigner {
             .sign()
     }
 
-    fun verifyApk(apkFile: File): VerificationSummary {
-        val result = ApkVerifier.Builder(apkFile).build().verify()
+    fun verifyApk(apkFile: File, minSdkVersion: Int = 21): VerificationSummary {
+        val result = ApkVerifier.Builder(apkFile)
+            .setMinCheckedPlatformVersion(minSdkVersion)
+            .build()
+            .verify()
         return VerificationSummary(
             verified = result.isVerified,
             v1 = result.isVerifiedUsingV1Scheme,

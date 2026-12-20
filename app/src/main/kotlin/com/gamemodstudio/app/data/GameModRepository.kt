@@ -22,7 +22,9 @@ import com.gamemodstudio.core.model.ProjectSourceType
 import com.gamemodstudio.core.model.TranslationEntry
 import com.gamemodstudio.core.model.TranslationStatus
 import com.gamemodstudio.core.parser.UniversalSaveCodec
+import com.gamemodstudio.feature.exporter.AndroidPortBuilder
 import com.gamemodstudio.feature.exporter.ApkRepackSigner
+import com.gamemodstudio.feature.exporter.BinaryAxmlPatcher
 import com.gamemodstudio.feature.exporter.FolderPatchExporter
 import com.gamemodstudio.feature.exporter.MToolManualTransExporter
 import com.gamemodstudio.core.model.ValueDataType
@@ -61,7 +63,9 @@ class GameModRepository(
     private val moddingEngine by lazy { DefaultValueModdingEngine() }
     private val folderExporter by lazy { FolderPatchExporter() }
     private val apkSigner by lazy { ApkRepackSigner() }
+    private val portBuilder by lazy { AndroidPortBuilder(apkSigner) }
     private val byoManager by lazy { ByoWoditorRuntimeManager(File(context.filesDir, "runtimes")) }
+    val shizukuBridge by lazy { ShizukuSaveBridge(context) }
     private val geminiTranslator by lazy {
         GeminiBatchTranslationService(
             apiKeyProvider = { preferences.geminiApiKey }
@@ -704,7 +708,96 @@ class GameModRepository(
             }
         }
 
-    suspend fun loadSaveFromUri(uri: Uri): Result<UniversalSaveCodec.DecodedUniversalSave> =
+    suspend fun portPcProjectToStandaloneApk(
+        projectId: String,
+        destinationApkUri: Uri,
+        profile: AndroidPortBuilder.PortProfile,
+        appLabel: String,
+        packageName: String,
+        orientation: String,
+        showGamepad: Boolean,
+        byoTemplateApkUri: Uri? = null
+    ): Result<AndroidPortBuilder.PortBuildResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val project = database.projectDao().getProjectById(projectId)?.toDomain()
+                ?: error("Không tìm thấy dự án.")
+            val workspaceDir = File(project.internalWorkspacePath)
+            val entries = database.translationDao().getAllEntries(projectId).map { it.toDomain() }
+            val values = database.modValueDao().getAllValues(projectId).map { it.toDomain() }
+
+            val stagedGameDir = File(context.cacheDir, "port_game_stage_${project.id}").apply {
+                if (exists()) deleteRecursively()
+            }
+            val templateFile = File(context.cacheDir, "port_template_${System.currentTimeMillis()}.apk")
+            val signedOutApk = File(context.cacheDir, "port_out_${project.id}.apk")
+            val keystore = File(context.filesDir, "keys/gms_local.p12")
+
+            try {
+                // 1. Apply translations, modded values, Vietnamese font & [MOD] menu into a clean staged copy
+                folderExporter.applyFolderPatchWithOptions(
+                    workspaceDir = workspaceDir,
+                    entries = entries,
+                    moddedValues = values,
+                    outputDir = stagedGameDir,
+                    injectVietnameseFont = preferences.injectVietnameseFont,
+                    injectInGameModMenu = preferences.injectInGameModMenu
+                )
+
+                // 2. Prepare Template APK (built-in gms-web-shell.apk or user's BYO Godot/Ren'Py template)
+                if (profile.requiresByoTemplateApk) {
+                    val uri = byoTemplateApkUri
+                        ?: error("Profile ${profile.label} cần chọn file Template APK (Godot/Ren'Py) trước khi build.")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        templateFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: error("Không đọc được file Template APK đã chọn.")
+                } else {
+                    context.assets.open("port-templates/gms-web-shell.apk").use { input ->
+                        templateFile.outputStream().use { out -> input.copyTo(out) }
+                    }
+                }
+
+                // 3. Resolve BYO WASM runtime if profile needs woditor.wasm / easyrpg-player.wasm
+                val runtimeDir = if (profile.requiresByoWasmRuntime) {
+                    byoManager.resolveServeRoot()
+                        ?: error("Chưa nạp gói WASM Runtime (ví dụ Browser Woditor ZIP). Hãy nạp ở thẻ Runtime bên trên trước.")
+                } else null
+
+                val buildResult = portBuilder.buildStandaloneApk(
+                    AndroidPortBuilder.PortRequest(
+                        profile = profile,
+                        sourceGameDir = stagedGameDir,
+                        templateApkFile = templateFile,
+                        outputApkFile = signedOutApk,
+                        keystoreFile = keystore,
+                        appLabel = appLabel.trim().ifBlank { project.name },
+                        packageName = packageName.trim().ifBlank { BinaryAxmlPatcher.buildSafePackageName(project.name) },
+                        orientation = orientation,
+                        showGamepad = showGamepad,
+                        enableNwShim = true,
+                        byoRuntimeDir = runtimeDir
+                    )
+                )
+
+                context.contentResolver.openOutputStream(destinationApkUri)?.use { out ->
+                    signedOutApk.inputStream().use { it.copyTo(out) }
+                } ?: error("Không ghi được file APK đầu ra.")
+
+                buildResult
+            } finally {
+                stagedGameDir.deleteRecursively()
+                templateFile.delete()
+                signedOutApk.delete()
+            }
+        }
+    }
+
+    data class LoadedSavePayload(
+        val decoded: UniversalSaveCodec.DecodedUniversalSave,
+        val originalBytes: ByteArray,
+        val tempFile: File? = null
+    )
+
+    suspend fun loadSaveFromUri(uri: Uri): Result<LoadedSavePayload> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val origName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "save.dat"
@@ -713,32 +806,106 @@ class GameModRepository(
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     temp.outputStream().use { out -> input.copyTo(out) }
                 } ?: error("Không đọc được file save.")
-                val decoded = UniversalSaveCodec.decodeFile(temp)
-                temp.delete()
-                decoded
+                val origBytes = temp.readBytes()
+                if (SqliteSaveCodec.isSqliteFile(temp)) {
+                    LoadedSavePayload(
+                        decoded = SqliteSaveCodec.decodeSqliteFile(temp),
+                        originalBytes = origBytes,
+                        tempFile = temp
+                    )
+                } else {
+                    val decoded = UniversalSaveCodec.decodeFile(temp)
+                    temp.delete()
+                    LoadedSavePayload(decoded = decoded, originalBytes = origBytes, tempFile = null)
+                }
             }
+        }
+
+    suspend fun loadSaveFromAndroidDataPath(savePath: String): Result<LoadedSavePayload> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val temp = shizukuBridge.readSaveBytesToTemp(savePath).getOrThrow()
+                val origBytes = temp.readBytes()
+                if (SqliteSaveCodec.isSqliteFile(temp)) {
+                    LoadedSavePayload(
+                        decoded = SqliteSaveCodec.decodeSqliteFile(temp),
+                        originalBytes = origBytes,
+                        tempFile = temp
+                    )
+                } else {
+                    val decoded = UniversalSaveCodec.decodeFile(temp)
+                    temp.delete()
+                    LoadedSavePayload(decoded = decoded, originalBytes = origBytes, tempFile = null)
+                }
+            }
+        }
+
+    suspend fun discoverAndroidDataSaves(packageFilter: String? = null): List<ShizukuSaveBridge.DiscoveredSaveFile> =
+        withContext(Dispatchers.IO) {
+            shizukuBridge.discoverAndroidDataSaves(packageFilter)
+        }
+
+    suspend fun restoreAndroidDataSaveBackup(savePath: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            shizukuBridge.restoreOriginalBackup(savePath)
         }
 
     suspend fun writeEditedSaveToUri(
         uri: Uri,
         decoded: UniversalSaveCodec.DecodedUniversalSave,
+        tempSqliteFile: File?,
         updatedFields: Map<String, String>,
         newGold: Int?,
         switches: Map<Int, Boolean>,
         variables: Map<Int, String>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val encoded = UniversalSaveCodec.applyEditsAndEncode(
-                decoded = decoded,
-                updatedFields = updatedFields,
-                newRpgGold = newGold,
-                updatedRpgSwitches = switches,
-                updatedRpgVariables = variables
-            )
+            val encoded = encodeSavePayload(decoded, tempSqliteFile, updatedFields, newGold, switches, variables)
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 out.write(encoded)
             } ?: error("Không ghi đè được file save.")
+            tempSqliteFile?.delete()
+            Unit
         }
+    }
+
+    suspend fun writeEditedSaveToAndroidDataPath(
+        savePath: String,
+        originalBytes: ByteArray,
+        decoded: UniversalSaveCodec.DecodedUniversalSave,
+        tempSqliteFile: File?,
+        updatedFields: Map<String, String>,
+        newGold: Int?,
+        switches: Map<Int, Boolean>,
+        variables: Map<Int, String>
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = encodeSavePayload(decoded, tempSqliteFile, updatedFields, newGold, switches, variables)
+            val backupFile = shizukuBridge.writeSaveBytesWithBackup(savePath, originalBytes, encoded).getOrThrow()
+            tempSqliteFile?.delete()
+            backupFile
+        }
+    }
+
+    private fun encodeSavePayload(
+        decoded: UniversalSaveCodec.DecodedUniversalSave,
+        tempSqliteFile: File?,
+        updatedFields: Map<String, String>,
+        newGold: Int?,
+        switches: Map<Int, Boolean>,
+        variables: Map<Int, String>
+    ): ByteArray {
+        if (decoded.format == UniversalSaveCodec.UniversalFormat.SQLITE_TABLE) {
+            val dbFile = tempSqliteFile ?: File(decoded.rawText)
+            return SqliteSaveCodec.applyEditsToSqliteCopy(dbFile, updatedFields)
+        }
+        return UniversalSaveCodec.applyEditsAndEncode(
+            decoded = decoded,
+            updatedFields = updatedFields,
+            newRpgGold = newGold,
+            updatedRpgSwitches = switches,
+            updatedRpgVariables = variables
+        )
     }
 
     suspend fun importByoWoditorRuntime(uri: Uri): Result<Boolean> = withContext(Dispatchers.IO) {

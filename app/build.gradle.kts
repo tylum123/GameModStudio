@@ -26,8 +26,8 @@ android {
         applicationId = "com.gamemodstudio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.0.0"
+        versionCode = 19
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -51,9 +51,13 @@ android {
         }
     }
 
-    // Prevent aapt2 from compressing game asset payloads if bundled/cached
+    // Prevent aapt2 from compressing game asset payloads or bundled port-shell template APK
     androidResources {
-        noCompress += listOf("json", "png", "jpg", "ogg", "m4a", "wasm", "wolf")
+        noCompress += listOf("json", "png", "jpg", "ogg", "m4a", "wasm", "wolf", "apk")
+    }
+
+    sourceSets {
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/port-shell-assets"))
     }
 
     compileOptions {
@@ -84,6 +88,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.documentfile)
     implementation("com.github.luben:zstd-jni:1.5.6-6@aar")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
@@ -100,6 +106,17 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+val bundlePortShellTemplate by tasks.registering(Copy::class) {
+    dependsOn(":port-shell:assembleDebug")
+    from(project(":port-shell").layout.buildDirectory.file("outputs/apk/debug/port-shell-debug.apk"))
+    into(layout.buildDirectory.dir("generated/port-shell-assets/port-templates"))
+    rename { "gms-web-shell.apk" }
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(bundlePortShellTemplate)
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {

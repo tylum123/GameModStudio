@@ -7,6 +7,7 @@ import com.gamemodstudio.core.parser.EngineDetector
 import com.gamemodstudio.core.parser.GodotParser
 import com.gamemodstudio.core.parser.UnityFsBundleCodec
 import com.gamemodstudio.core.parser.UnityI2LocalizationCodec
+import com.gamemodstudio.core.parser.UnityMonoBehaviourCodec
 import com.gamemodstudio.core.parser.UnitySerializedAssetsCodec
 import com.gamemodstudio.core.parser.UnityTmpVietnameseFontPatcher
 import com.gamemodstudio.core.parser.WolfIntPatch
@@ -214,6 +215,7 @@ class FolderPatchExporter(
     private fun isUnityAssetPatchPath(path: String): Boolean =
         path.contains("::uasset_text@") ||
             path.contains("::uasset_i2@") ||
+            path.contains("::uasset_mb@") ||
             path.contains("::unityfs@node=")
 
     private fun hasUnityAssetsEntries(
@@ -294,18 +296,19 @@ class FolderPatchExporter(
         injectVietnameseFont: Boolean = true
     ): ByteArray? {
         val (i2Trans, textAssetTrans) = fileTrans.partition { it.jsonOrBinaryPath.contains("uasset_i2@") }
+        val (mbMods, textAssetMods) = fileMods.partition { it.pathKey.contains("uasset_mb@") }
         var workingBytes = originalBytes
         var modified = false
 
         // 1. Patch TextAsset (ClassID 49) entries
-        if (textAssetTrans.isNotEmpty() || fileMods.isNotEmpty()) {
+        if (textAssetTrans.isNotEmpty() || textAssetMods.isNotEmpty()) {
             val textAssetsByPathId = UnitySerializedAssetsCodec.extractTextAssets(workingBytes)
                 .associateBy { it.pathId }
             if (textAssetsByPathId.isNotEmpty()) {
                 val transByPathId = textAssetTrans.groupBy {
                     it.jsonOrBinaryPath.substringAfter("pathId=").substringBefore("|").toLongOrNull() ?: -1L
                 }
-                val modsByPathId = fileMods.groupBy {
+                val modsByPathId = textAssetMods.groupBy {
                     it.pathKey.substringAfter("pathId=").substringBefore("|").toLongOrNull() ?: -1L
                 }
 
@@ -353,6 +356,29 @@ class FolderPatchExporter(
             if (patchedObjects.isNotEmpty()) {
                 workingBytes = UnitySerializedAssetsCodec.patchRawObjects(workingBytes, patchedObjects)
                 modified = true
+            }
+        }
+
+        // 2b. Patch MonoBehaviour / ScriptableObject (ClassID 114) Data-Table primitive fields in-place
+        if (mbMods.isNotEmpty()) {
+            val editsByPathId = LinkedHashMap<Long, MutableList<UnityMonoBehaviourCodec.FieldEdit>>()
+            for (mod in mbMods) {
+                val newVal = mod.moddedValue?.takeIf { it.isNotBlank() } ?: continue
+                val mbPart = mod.pathKey.substringAfter("uasset_mb@")
+                val pathId = mbPart.substringAfter("pathId=").substringBefore("|").toLongOrNull() ?: continue
+                val offset = mbPart.substringAfter("off=").substringBefore("|").toIntOrNull() ?: continue
+                val typeName = mbPart.substringAfter("type=").substringBefore("|")
+                val dataType = runCatching { com.gamemodstudio.core.model.ValueDataType.valueOf(typeName) }
+                    .getOrDefault(mod.dataType)
+                editsByPathId.getOrPut(pathId) { mutableListOf() } +=
+                    UnityMonoBehaviourCodec.FieldEdit(offset, dataType, newVal)
+            }
+            if (editsByPathId.isNotEmpty()) {
+                val patchedMbAssets = UnityMonoBehaviourCodec.patchAssetsFields(workingBytes, editsByPathId)
+                if (patchedMbAssets != null) {
+                    workingBytes = patchedMbAssets
+                    modified = true
+                }
             }
         }
 

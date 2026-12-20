@@ -88,4 +88,58 @@ class UniversalSaveCodecTest {
         cfgFile.writeBytes(UniversalSaveCodec.applyEditsAndEncode(cfgDecoded, mapOf(cfgMoney.key to "12345")))
         assertEquals("12345", UniversalSaveCodec.decodeFile(cfgFile).fields.first { it.displayLabel == "player.money" }.currentValue)
     }
+
+    @Test
+    fun editsGzipZlibAndBase64GzipJsonSavesRoundTrip() {
+        val rawJson = """{"gold":350,"affection":10.5,"galleryUnlocked":false}"""
+
+        // 1. GZip JSON (.sav)
+        val gzipFile = tempFolder.newFile("unity_gzip.sav")
+        val gzBytes = java.io.ByteArrayOutputStream().also { baos ->
+            java.util.zip.GZIPOutputStream(baos).use { it.write(rawJson.toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
+        gzipFile.writeBytes(gzBytes)
+
+        val gzDecoded = UniversalSaveCodec.decodeFile(gzipFile)
+        assertEquals(UniversalSaveCodec.UniversalFormat.GZIP_JSON, gzDecoded.format)
+        val gzGold = gzDecoded.fields.first { it.displayLabel == "gold" }
+        val gzUnlock = gzDecoded.fields.first { it.displayLabel == "galleryUnlocked" }
+        assertEquals("350", gzGold.currentValue)
+
+        val reEncodedGz = UniversalSaveCodec.applyEditsAndEncode(
+            gzDecoded,
+            mapOf(gzGold.key to "99999", gzUnlock.key to "true")
+        )
+        // Must still carry GZip magic bytes (0x1F 0x8B)
+        assertEquals(0x1F.toByte(), reEncodedGz[0])
+        assertEquals(0x8B.toByte(), reEncodedGz[1])
+        gzipFile.writeBytes(reEncodedGz)
+        val gzReloaded = UniversalSaveCodec.decodeFile(gzipFile)
+        assertEquals("99999", gzReloaded.fields.first { it.displayLabel == "gold" }.currentValue)
+        assertEquals("true", gzReloaded.fields.first { it.displayLabel == "galleryUnlocked" }.currentValue)
+
+        // 2. Zlib JSON (.dat)
+        val zlibFile = tempFolder.newFile("indie_zlib.dat")
+        val zlBytes = java.io.ByteArrayOutputStream().also { baos ->
+            java.util.zip.DeflaterOutputStream(baos).use { it.write(rawJson.toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
+        zlibFile.writeBytes(zlBytes)
+
+        val zlDecoded = UniversalSaveCodec.decodeFile(zlibFile)
+        assertEquals(UniversalSaveCodec.UniversalFormat.ZLIB_JSON, zlDecoded.format)
+        val zlGold = zlDecoded.fields.first { it.displayLabel == "gold" }
+        zlibFile.writeBytes(UniversalSaveCodec.applyEditsAndEncode(zlDecoded, mapOf(zlGold.key to "42000")))
+        assertEquals("42000", UniversalSaveCodec.decodeFile(zlibFile).fields.first { it.displayLabel == "gold" }.currentValue)
+
+        // 3. Base64-wrapped GZip JSON ("H4sI...")
+        val b64GzFile = tempFolder.newFile("unity_b64gz.save")
+        b64GzFile.writeText(Base64.getEncoder().encodeToString(gzBytes))
+
+        val b64GzDecoded = UniversalSaveCodec.decodeFile(b64GzFile)
+        assertEquals(UniversalSaveCodec.UniversalFormat.BASE64_GZIP_JSON, b64GzDecoded.format)
+        val b64Gold = b64GzDecoded.fields.first { it.displayLabel == "gold" }
+        b64GzFile.writeBytes(UniversalSaveCodec.applyEditsAndEncode(b64GzDecoded, mapOf(b64Gold.key to "77777")))
+        assertTrue("Re-encoded Base64 GZip should start with H4sI", b64GzFile.readText().startsWith("H4sI"))
+        assertEquals("77777", UniversalSaveCodec.decodeFile(b64GzFile).fields.first { it.displayLabel == "gold" }.currentValue)
+    }
 }

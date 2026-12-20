@@ -127,6 +127,15 @@ class UnityParser(
                     translations = translations
                 )
             }
+            appendMonoBehaviourTables(
+                projectId = projectId,
+                displayContainer = assetsFile.name,
+                relContainerPath = relAssets,
+                unityFsNodeName = null,
+                assetsBytes = assetsBytes,
+                events = events,
+                values = values
+            )
         }
 
         // 3b. Parse UnityFS AssetBundles (data.unity3d, *.unity3d, Addressables *.bundle)
@@ -192,6 +201,15 @@ class UnityParser(
                     bundleI2Count += added
                     totalI2Terms += added
                 }
+                appendMonoBehaviourTables(
+                    projectId = projectId,
+                    displayContainer = "${bundleFile.name}/${node.name}",
+                    relContainerPath = relBundle,
+                    unityFsNodeName = node.name,
+                    assetsBytes = nodeBytes,
+                    events = events,
+                    values = values
+                )
             }
             val nodeNamesPreview = serializedNodes.take(6).joinToString(", ") { it.name }
             events += EventNode(
@@ -274,6 +292,59 @@ class UnityParser(
             values = values,
             warnings = warnings
         )
+    }
+
+    private fun appendMonoBehaviourTables(
+        projectId: String,
+        displayContainer: String,
+        relContainerPath: String,
+        unityFsNodeName: String?,
+        assetsBytes: ByteArray,
+        events: MutableList<EventNode>,
+        values: MutableList<GameValueRecord>
+    ) {
+        val tables = UnityMonoBehaviourCodec.extractTables(assetsBytes)
+        if (tables.isEmpty()) return
+        val containerPrefix = if (unityFsNodeName != null) {
+            "$relContainerPath::unityfs@node=$unityFsNodeName|"
+        } else {
+            "$relContainerPath::"
+        }
+        var totalFields = 0
+        for (table in tables) {
+            for (field in table.fields) {
+                val pathKey = "${containerPrefix}uasset_mb@pathId=${table.pathId}|off=${field.byteOffset}|type=${field.dataType.name}|field=${field.fieldPath}"
+                val displayName = "${table.objectName} • ${field.fieldPath}"
+                val smartCat = GameplaySmartCategorizer.categorize(displayName, pathKey, "Unity MonoBehaviour")
+                values += GameValueRecord(
+                    id = "$projectId:$pathKey",
+                    projectId = projectId,
+                    sourceFile = displayContainer,
+                    category = smartCat,
+                    displayName = displayName,
+                    pathKey = pathKey,
+                    dataType = field.dataType,
+                    originalValue = field.currentValue
+                )
+                totalFields++
+            }
+        }
+        if (totalFields > 0) {
+            val sampleNames = tables.take(6).joinToString(", ") { it.objectName }
+            events += EventNode(
+                id = "$projectId:uasset_mb_summary:$displayContainer",
+                projectId = projectId,
+                sourceFile = displayContainer,
+                mapOrSectionName = "Unity Data-Tables",
+                eventId = 2,
+                eventName = "${tables.size} bảng MonoBehaviour ($totalFields biến)",
+                pageIndex = 0,
+                commandIndex = 2,
+                commandCode = 114,
+                commandType = EventCommandType.DATABASE_RECORD,
+                rawSummary = "Đã trích $totalFields biến có thể chỉnh trực tiếp từ ${tables.size} ScriptableObject/MonoBehaviour: $sampleNames"
+            )
+        }
     }
 
     private fun findUnityDataDirs(rootDir: File): List<File> {
