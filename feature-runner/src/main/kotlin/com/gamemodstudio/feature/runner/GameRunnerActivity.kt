@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -120,16 +121,30 @@ class GameRunnerActivity : ComponentActivity() {
         var launchUrl: String? = null
         if (missingEntryError == null) {
             val isRpgWeb = isRpgMakerWebWorkspace(workspaceDir, engine)
-            val httpServer = LocalGameHttpServer(
-                gameRootDir = workspaceDir,
-                translationsJsonProvider = {
-                    if (manualTransFile.isFile) manualTransFile.readText(Charsets.UTF_8) else "{}"
-                },
-                runtimeOverlayDir = if (engine == GameEngine.WOLF_RPG) byoRuntimeDir else null,
-                enableHookInjection = isRpgWeb,
-                initialLiveTranslate = initialLiveTranslate
-            )
-            httpServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            val preferredPort = LocalGameHttpServer.deterministicPortFor(workspaceDir)
+            val httpServer = runCatching {
+                LocalGameHttpServer(
+                    gameRootDir = workspaceDir,
+                    translationsJsonProvider = {
+                        if (manualTransFile.isFile) manualTransFile.readText(Charsets.UTF_8) else "{}"
+                    },
+                    runtimeOverlayDir = if (engine == GameEngine.WOLF_RPG) byoRuntimeDir else null,
+                    enableHookInjection = isRpgWeb,
+                    initialLiveTranslate = initialLiveTranslate,
+                    port = preferredPort
+                ).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+            }.getOrElse {
+                LocalGameHttpServer(
+                    gameRootDir = workspaceDir,
+                    translationsJsonProvider = {
+                        if (manualTransFile.isFile) manualTransFile.readText(Charsets.UTF_8) else "{}"
+                    },
+                    runtimeOverlayDir = if (engine == GameEngine.WOLF_RPG) byoRuntimeDir else null,
+                    enableHookInjection = isRpgWeb,
+                    initialLiveTranslate = initialLiveTranslate,
+                    port = 0
+                ).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+            }
             server = httpServer
             launchUrl = "${httpServer.baseUrl()}/index.html"
         }
@@ -238,6 +253,13 @@ class GameRunnerActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    // Critical in Jetpack Compose AndroidView: without explicit MATCH_PARENT
+                                    // LayoutParams, Chromium treats WebView as WRAP_CONTENT and collapses CSS
+                                    // 100vh / 100dvh to 0px (hiding Browser Woditor / HTML5 game canvases!).
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
                                     setBackgroundColor(android.graphics.Color.BLACK)
                                     // Keep default LAYER_TYPE_NONE (Activity already has android:hardwareAccelerated="true");
                                     // forcing LAYER_TYPE_HARDWARE breaks WebGL2 canvas compositing (black screen) on Android 12-14.
@@ -247,6 +269,7 @@ class GameRunnerActivity : ComponentActivity() {
                                     settings.apply {
                                         javaScriptEnabled = true
                                         domStorageEnabled = true
+                                        databaseEnabled = true
                                         mediaPlaybackRequiresUserGesture = false
                                         useWideViewPort = true
                                         loadWithOverviewMode = true
@@ -254,6 +277,7 @@ class GameRunnerActivity : ComponentActivity() {
                                         builtInZoomControls = false
                                         displayZoomControls = false
                                         allowFileAccess = true
+                                        allowContentAccess = true
                                         cacheMode = WebSettings.LOAD_DEFAULT
                                     }
                                     webChromeClient = object : WebChromeClient() {
@@ -279,7 +303,30 @@ class GameRunnerActivity : ComponentActivity() {
                                             view: WebView?,
                                             request: WebResourceRequest?
                                         ): Boolean = false
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            // Defensive guard if any OEM WebView still reports 0px on 100dvh containers
+                                            view?.evaluateJavascript(
+                                                """
+                                                (function(){
+                                                  var c = document.getElementById('container');
+                                                  if (c && c.getBoundingClientRect().height < 10 && window.innerHeight > 50) {
+                                                    c.style.height = window.innerHeight + 'px';
+                                                    var m = document.getElementById('screen-holder-main');
+                                                    if (m) m.style.height = window.innerHeight + 'px';
+                                                    if (typeof adjustGameUI === 'function') adjustGameUI();
+                                                  }
+                                                })();
+                                                """.trimIndent(),
+                                                null
+                                            )
+                                        }
                                     }
+                                    // Ensure global Blink timers & WebView instance are active before loading
+                                    // (prevents second-launch freeze at readyState="loading").
+                                    resumeTimers()
+                                    onResume()
                                     launchUrl?.let { loadUrl(it) }
                                     webViewRef = this
                                 }
@@ -451,15 +498,16 @@ class GameRunnerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        webViewRef?.onResume()
         webViewRef?.resumeTimers()
+        webViewRef?.onResume()
         applyImmersiveFullscreen()
     }
 
     override fun onPause() {
         releaseAutoDashCallback?.invoke()
+        // Never call WebView.pauseTimers() here: pauseTimers() is process-global across all WebViews
+        // and freezes subsequent GameRunnerActivity launches at readyState="loading"!
         webViewRef?.onPause()
-        webViewRef?.pauseTimers()
         super.onPause()
     }
 

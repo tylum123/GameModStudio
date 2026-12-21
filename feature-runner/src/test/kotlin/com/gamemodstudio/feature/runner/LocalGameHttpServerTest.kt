@@ -113,6 +113,19 @@ class LocalGameHttpServerTest {
             val lowerDbConn = URL("$base/data/basicdata/database.dat").openConnection() as HttpURLConnection
             assertEquals(200, lowerDbConn.responseCode)
             assertEquals(4, lowerDbConn.inputStream.readBytes().size)
+
+            // HEAD request must return valid ETag + Content-Length with 0 body bytes and never corrupt subsequent GETs
+            val headConn = (URL("$base/data/basicdata/database.dat").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+            }
+            assertEquals(200, headConn.responseCode)
+            assertTrue(headConn.getHeaderField("ETag")?.isNotBlank() == true)
+            assertEquals(4, headConn.contentLength)
+            assertEquals(0, headConn.inputStream.readBytes().size)
+
+            val port = LocalGameHttpServer.deterministicPortFor(wolfDir)
+            assertTrue("Deterministic port out of range: $port", port in 18100..18999)
+            assertEquals(port, LocalGameHttpServer.deterministicPortFor(wolfDir))
         } finally {
             server.stop()
         }

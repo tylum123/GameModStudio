@@ -17,10 +17,12 @@ class LocalGameHttpServer(
     private val savesDir: File = File(gameRootDir, "gms_saves"),
     private val runtimeOverlayDir: File? = null,
     private val enableHookInjection: Boolean = true,
-    private val initialLiveTranslate: Boolean = true
-) : NanoHTTPD("127.0.0.1", 0) {
+    private val initialLiveTranslate: Boolean = true,
+    port: Int = 0
+) : NanoHTTPD("127.0.0.1", port) {
 
     private val resolvedPathCache = ConcurrentHashMap<String, File>()
+    private val missingPathCache = ConcurrentHashMap.newKeySet<String>()
 
     fun baseUrl(): String = "http://127.0.0.1:$listeningPort"
 
@@ -98,9 +100,14 @@ class LocalGameHttpServer(
         val etag = "\"${target.length()}-${target.lastModified()}\""
 
         if (isHead) {
-            return newFixedLengthResponse(Response.Status.OK, mimeTypeFor(target.name), "").apply {
+            return newFixedLengthResponse(
+                Response.Status.OK,
+                mimeTypeFor(target.name),
+                java.io.ByteArrayInputStream(ByteArray(0)),
+                target.length()
+            ).apply {
+                setRequestMethod(Method.HEAD)
                 addHeader("ETag", etag)
-                addHeader("Content-Length", target.length().toString())
                 addHeader("Cache-Control", "no-cache")
             }
         }
@@ -132,6 +139,7 @@ class LocalGameHttpServer(
     private fun resolveSafeFile(rawRelPath: String): File? {
         val normalized = normalizeRelativePath(rawRelPath)
         if (normalized.isEmpty() || normalized.contains("..")) return null
+        if (missingPathCache.contains(normalized)) return null
         resolvedPathCache[normalized]?.takeIf { it.isFile }?.let { return it }
 
         val baseDirs = listOfNotNull(
@@ -170,6 +178,7 @@ class LocalGameHttpServer(
                 return canonical
             }
         }
+        missingPathCache.add(normalized)
         return null
     }
 
@@ -197,6 +206,15 @@ class LocalGameHttpServer(
     }
 
     companion object {
+        /**
+         * Deterministic loopback port per workspace (18100..18999) so Browser Woditor / RPG Maker
+         * keep a stable origin (`http://127.0.0.1:<port>`) for IndexedDB saves and asset cache across launches.
+         */
+        fun deterministicPortFor(workspaceDir: File): Int {
+            val hash = workspaceDir.name.hashCode() and 0x7FFFFFFF
+            return 18100 + (hash % 900)
+        }
+
         fun mimeTypeFor(fileName: String): String {
             return when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
                 "html", "htm" -> "text/html; charset=utf-8"
