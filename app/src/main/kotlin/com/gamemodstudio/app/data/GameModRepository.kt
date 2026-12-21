@@ -574,13 +574,17 @@ class GameModRepository(
                         }
                     }
                     QuickModClassifier.PRESET_STATS_X5 -> {
+                        val isLegacyStructural = record.displayName.contains("tierOrUses", ignoreCase = true) ||
+                            record.pathKey.contains("field=tierOrUses", ignoreCase = true)
                         if (record.dataType == ValueDataType.BOOLEAN ||
                             quick.bucket != QuickModBucket.STATS ||
-                            QuickModClassifier.isGaugeThresholdLike(record)
+                            QuickModClassifier.isGaugeThresholdLike(record) ||
+                            QuickModClassifier.isNumericUnlockReq(record) ||
+                            isLegacyStructural
                         ) null
                         else {
-                            current.toLongOrNull()?.let { (it * 5).toString() }
-                                ?: current.toDoubleOrNull()?.let { (it * 5.0).toString() }
+                            current.toLongOrNull()?.let { (it * 5L).coerceIn(1L, 999_999L).toString() }
+                                ?: current.toDoubleOrNull()?.let { (it * 5.0).coerceIn(0.01, 999_999.0).toString() }
                         }
                     }
                     QuickModClassifier.PRESET_UNLOCK_ALL_ON -> {

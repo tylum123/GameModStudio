@@ -239,12 +239,11 @@ class DeepSeekBatchTranslationService(
                 val (origEntry, payload) = protectedById[id] ?: continue
                 val restored = ControlCodeProtector.unmask(rawTranslated, payload.placeholders)
                 val missing = ControlCodeProtector.validatePreservation(origEntry.originalText, restored)
-                results[id] = if (missing.isEmpty()) {
-                    restored
-                } else {
-                    // Reject corrupted placeholder drops safely to never break game scripts/variables
-                    origEntry.originalText
+                if (missing.isEmpty() && restored.isNotBlank()) {
+                    results[id] = restored
                 }
+                // Omit corrupted placeholder outputs instead of saving original text as MACHINE_TRANSLATED,
+                // so the entry remains UNTRANSLATED and can be cleanly retried.
             }
 
             rollingContext = chunk.takeLast(4).map { e ->
@@ -360,15 +359,17 @@ class DeepSeekBatchTranslationService(
                 .joinToString("\n") { "- ${it.sourceTerm} => ${it.targetTerm}" }
         }
         return buildString {
-            append("You are an expert Japanese/Chinese/Korean video game localization translator translating into $targetLanguage.\n")
+            append("You are an expert English/Japanese/Chinese/Korean video game localization translator translating into $targetLanguage.\n")
             append("Strict rules:\n")
-            append("1. Translate dialogue naturally with accurate character tone, relationship pronouns, and game genre style (RPG/Visual Novel/Wuxia/Xianxia).\n")
-            append("2. NEVER alter, drop, or translate any placeholder token like [[CTRL_0]], [[CTRL_1]], etc. Keep them verbatim.\n")
-            append("3. NEVER translate technical keys, filenames, or system variables if any appear.\n")
-            append("4. Use the optional 'context' array ONLY as read-only preceding dialogue for context; do NOT include context lines in your output.\n")
-            append("5. Follow this Glossary strictly:\n")
+            append("1. Translate EVERY item naturally into $targetLanguage with accurate character tone, relationship pronouns, and game genre style (RPG/Visual Novel/Simulation).\n")
+            append("2. Short UI labels & buttons (e.g. Option, Data, Information, Back, Quit, Shop, Go Shopping, Done, Status, Save, Load, Eat, Beg, Climax Gauge) MUST be translated naturally into $targetLanguage.\n")
+            append("3. NEVER alter, drop, or translate any placeholder token like [[CTRL_0]], [[CTRL_1]], {0}, %s, \\n. Keep them verbatim.\n")
+            append("4. ONLY keep pure code/asset identifiers with underscores or file extensions (e.g. Icon_Flag_usa, bgm_01.ogg) unchanged.\n")
+            append("5. Use the optional 'context' array ONLY as read-only preceding dialogue for context; do NOT include context lines in your output.\n")
+            append("6. Follow this Glossary strictly:\n")
             append(glossaryBlock).append('\n')
-            append("6. Return ONLY valid JSON object: {\"translations\":[{\"id\":\"...\",\"text\":\"...\"}]}.")
+            append("7. Every single item 'id' in the input 'items' array MUST appear in your output 'translations' array. Do NOT skip any item.\n")
+            append("8. Return ONLY valid JSON object: {\"translations\":[{\"id\":\"...\",\"text\":\"...\"}]}.")
         }
     }
 

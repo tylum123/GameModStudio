@@ -164,8 +164,62 @@ class DeepSeekBatchTranslationServiceTest {
 
         assertEquals(2, attempts)
         assertEquals("""\C[1] Xin chào""", result["e_ok"])
-        // Corrupted line must safely keep original text rather than breaking game variables
-        assertEquals("""\C[1] Hit for %1 damage""", result["e_bad"])
+        // Corrupted line must be omitted (staying UNTRANSLATED for retry) rather than falsely marked translated
+        assertFalse("Corrupted placeholder line must not be persisted as translated", result.containsKey("e_bad"))
+    }
+
+    @Test
+    fun autoOrchestratorRetriesDroppedOrUntranslatedEnglishEntriesInCleanupPass() = runTest {
+        var callCount = 0
+        val fakeTranslator = object : BatchTranslationService {
+            override suspend fun translateBatch(
+                entries: List<TranslationEntry>,
+                targetLanguage: String,
+                glossary: List<GlossaryTerm>
+            ): Map<String, String> {
+                callCount++
+                return if (callCount == 1) {
+                    // Simulate AI dropping "e2" and echoing "e3" back in English unchanged
+                    mapOf(
+                        "e1" to "Thông tin",
+                        "e3" to "Go Shopping"
+                    )
+                } else {
+                    // Cleanup pass recovers both missed/echoed entries
+                    entries.associate { e ->
+                        e.id to when (e.id) {
+                            "e2" -> "Dữ liệu"
+                            "e3" -> "Đi mua sắm"
+                            else -> "VI:${e.originalText}"
+                        }
+                    }
+                }
+            }
+        }
+
+        val entries = listOf(
+            entry("e1", "Information", "101_Option/Information"),
+            entry("e2", "Data", "101_Option/OptionData"),
+            entry("e3", "Go Shopping", "200_Game/Btn_Actions_Shop")
+        )
+        val persisted = LinkedHashMap<String, String>()
+        val orchestrator = AutoGameTranslationOrchestrator(translator = fakeTranslator)
+
+        val summary = orchestrator.translateAll(
+            entries = entries,
+            targetLanguage = "Vietnamese",
+            glossary = emptyList(),
+            filterOptions = TranslationFilterOptions(skipTechnicalStrings = true, cjkOnly = false),
+            batchSize = 10,
+            concurrency = 1,
+            onBatchTranslated = { persisted.putAll(it) }
+        )
+
+        assertTrue("Expected a cleanup retry pass after missed/echoed lines", callCount >= 2)
+        assertEquals(3, summary.translatedEntries)
+        assertEquals("Thông tin", persisted["e1"])
+        assertEquals("Dữ liệu", persisted["e2"])
+        assertEquals("Đi mua sắm", persisted["e3"])
     }
 
     @Test

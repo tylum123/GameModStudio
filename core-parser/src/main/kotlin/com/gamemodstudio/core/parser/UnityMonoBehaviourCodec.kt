@@ -219,10 +219,13 @@ object UnityMonoBehaviourCodec {
         return tables
     }
 
+    private val numberTokenRegex = Regex("""\d+""")
+
     /**
      * Groups small named ScriptableObjects that share the exact same `m_Script` (C# class)
      * and analyzes each 4-byte column across siblings to distinguish real gameplay numbers
-     * (shop prices, stat bonuses, levels) from constant flags, object IDs, and Asset PPtrs.
+     * (shop prices, stat bonuses, levels) from serialized `Array.size` counts, small enums,
+     * object IDs, foreign-key IDs, and Asset PPtrs.
      */
     private fun extractSiblingScriptableObjectTables(
         candidates: List<StrippedNamedCandidate>
@@ -243,7 +246,7 @@ object UnityMonoBehaviourCodec {
                 }
             }
 
-            // Detect PPtr columns: (fileID == 0 && next column looks like large/internal pathID >= 1500)
+            // 1. Detect PPtr columns: (fileID == 0..4 && next column looks like large/internal pathID > 2000)
             val pptrCols = HashSet<Int>()
             for (col in 0 until maxRelCols - 1) {
                 val cur = colValues[col]
@@ -256,44 +259,89 @@ object UnityMonoBehaviourCodec {
                 }
             }
 
-            // Detect ID column (column 0 whose values appear inside each sibling's own m_Name, e.g. BathSalt_101 -> 101)
+            // 2. Detect ID columns across ALL columns (values matching numeric tokens in each sibling's m_Name)
+            val siblingNameNumbers = group.associateWith { c ->
+                numberTokenRegex.findAll(c.objectName).mapNotNull { it.value.toIntOrNull() }.toSet()
+            }
             val idCols = HashSet<Int>()
-            for (col in 0 until minOf(2, maxRelCols)) {
+            for (col in 0 until maxRelCols) {
+                if (col in pptrCols) continue
                 val matchesName = group.count { c ->
                     val off = c.bodyStart + col * 4
                     if (off + 4 <= c.payload.size) {
                         val v = c.buf.getInt(off)
-                        v > 0 && c.objectName.contains(v.toString())
+                        v > 0 && v in siblingNameNumbers[c].orEmpty()
                     } else false
                 }
-                if (matchesName >= group.size / 2) {
+                if (matchesName >= (group.size + 1) / 2) {
                     idCols.add(col)
                 }
             }
 
-            // Detect Shop Price column: varying round integers >= 10 (e.g. 100, 300, 1000, 2000, 6000, 15000)
-            var priceCol = -1
+            // 3. Exact Serialized Trailing Array-Length Detector (`List<T>.Count` / `Array.size`):
+            //    If for EVERY sibling, remainingBytesAfter(col) == colValue * stride (stride in 4,8,12,16,20,24),
+            //    this column is a Unity C++ Array length header and MUST NEVER be modified (prevents EndOfStream crash!).
+            var arrayLenCol = -1
+            var arrayStride = 0
+            val candidateStrides = intArrayOf(8, 4, 12, 16, 20, 24)
             for (col in 0 until maxRelCols) {
+                if (col in pptrCols || col in idCols) continue
+                var foundStride = 0
+                for (stride in candidateStrides) {
+                    var validAll = true
+                    var anyPositive = false
+                    val counts = HashSet<Int>()
+                    for (c in group) {
+                        val off = c.bodyStart + col * 4
+                        if (off + 4 > c.payload.size) {
+                            validAll = false
+                            break
+                        }
+                        val cnt = c.buf.getInt(off)
+                        val rem = c.payload.size - (off + 4)
+                        if (cnt !in 0..64 || rem != cnt * stride) {
+                            validAll = false
+                            break
+                        }
+                        if (cnt > 0) anyPositive = true
+                        counts += cnt
+                    }
+                    if (validAll && anyPositive && counts.size >= 2) {
+                        foundStride = stride
+                        break
+                    }
+                }
+                if (foundStride > 0) {
+                    arrayLenCol = col
+                    arrayStride = foundStride
+                    break
+                }
+            }
+
+            // 4. Detect Shop Price column before any trailing array: varying round integers >= 10
+            val fixedColLimit = if (arrayLenCol >= 0) arrayLenCol else maxRelCols
+            var priceCol = -1
+            for (col in 0 until minOf(fixedColLimit, 5)) {
                 if (col in pptrCols || col in idCols) continue
                 val vals = colValues[col].filter { it > 0 }
                 if (vals.size >= 3 && vals.distinct().size >= 2) {
                     val roundCount = vals.count { it in 10..1_000_000 && (it % 10 == 0 || it % 5 == 0) }
                     val maxVal = vals.maxOrNull() ?: 0
-                    if (roundCount == vals.size && maxVal >= 100 && col <= 4) {
+                    if (roundCount == vals.size && maxVal >= 100) {
                         priceCol = col
                         break
                     }
                 }
             }
 
-            // Determine other varying gameplay stat columns with semantic labels
+            // 5. Analyze fixed columns BEFORE arrayLenCol with strict safety guards (no enums, no FK IDs, no non-monotonic flags)
             val statCols = mutableListOf<Pair<Int, String>>()
             val groupIsLevelLike = group.any {
                 val n = it.objectName.lowercase()
                 n.contains("level") || n.contains("stage") || n.contains("osawari") || n.contains("rank")
             }
             var bonusIdx = 0
-            for (col in 0 until maxRelCols) {
+            for (col in 0 until fixedColLimit) {
                 if (col == priceCol || col in pptrCols || col in idCols) continue
                 val vals = colValues[col]
                 if (vals.size < 2 || vals.distinct().size < 2) continue
@@ -308,34 +356,44 @@ object UnityMonoBehaviourCodec {
                     // Column immediately after shop price with {0, repeated unlock code like 170/171} -> unlockReq
                     priceCol >= 0 && col == priceCol + 1 && vals.any { it == 0 } && vals.distinct().size <= 4 ->
                         "unlockReq"
-                    // Level / interaction table threshold column (e.g. 900, 14, 21, 41)
-                    groupIsLevelLike && maxV >= 10 && col < maxRelCols - 1 ->
-                        "gaugeThreshold"
-                    groupIsLevelLike ->
-                        "levelTier"
-                    // Small tier/uses column (e.g. 1..15)
-                    priceCol >= 0 && maxV <= 15 && minPos >= 1 && col <= priceCol + 3 ->
-                        "tierOrUses"
-                    // Trailing gameplay effect/bonus column (e.g. +5, +10, +20, +50, +100, +200, +400)
+                    // Small low-cardinality integers (e.g. {0,1,2}, {2,4}, {3,5}) are C# enums / shop tabs / rarities -> NEVER expose!
+                    maxV <= 15 && vals.distinct().size <= 4 ->
+                        null
+                    // Level-like tables: ONLY expose gaugeThreshold when strictly non-decreasing with object level ID
+                    groupIsLevelLike -> {
+                        if (minPos >= 10 && maxV >= 50 && isMonotonicWithObjectNumber(group, col)) {
+                            "gaugeThreshold"
+                        } else {
+                            null
+                        }
+                    }
+                    // Standalone sequential foreign-key IDs (e.g. Costume 100, 100, 101, 102, 103) -> NEVER expose!
+                    priceCol < 0 && arrayLenCol < 0 && looksLikeSequentialForeignKey(positiveVals) ->
+                        null
+                    // Only expose non-array fixed stat bonuses when paired with a verified shop price table
                     priceCol >= 0 && maxV >= 10 -> {
-                        // Skip internal effect-type ID column when the very next column is a cleaner scaling bonus
-                        val nextVals = if (col + 1 < maxRelCols) colValues[col + 1] else emptyList()
+                        val nextVals = if (col + 1 < fixedColLimit) colValues[col + 1] else emptyList()
                         val looksLikeEffectTypeId = vals.all { it in 100..299 } &&
                             nextVals.isNotEmpty() &&
                             nextVals.distinct().size > vals.distinct().size
-                        if (looksLikeEffectTypeId) continue
-                        bonusIdx++
-                        if (bonusIdx == 1) "effectBonus" else "effectBonus$bonusIdx"
+                        if (looksLikeEffectTypeId) null else {
+                            bonusIdx++
+                            if (bonusIdx == 1) "effectBonus" else "effectBonus$bonusIdx"
+                        }
                     }
-                    else -> {
-                        bonusIdx++
-                        if (bonusIdx == 1) "effectBonus" else "effectBonus$bonusIdx"
-                    }
+                    else -> null
                 }
-                statCols += col to fieldLabel
+                if (fieldLabel != null) {
+                    statCols += col to fieldLabel
+                }
             }
 
-            if (priceCol < 0 && statCols.isEmpty()) continue
+            // 6. Analyze trailing serialized array elements (stride == 8 -> pairs of (int32 effectType, int32 effectValue))
+            val arrayValueSubSlot = if (arrayLenCol >= 0 && arrayStride == 8) {
+                detectSafePairValueSubSlot(group, arrayLenCol)
+            } else -1
+
+            if (priceCol < 0 && statCols.isEmpty() && arrayValueSubSlot < 0) continue
 
             for (c in group) {
                 val fields = mutableListOf<MonoField>()
@@ -367,6 +425,25 @@ object UnityMonoBehaviourCodec {
                         }
                     }
                 }
+                if (arrayLenCol >= 0 && arrayValueSubSlot in 0..1) {
+                    val lenOff = c.bodyStart + arrayLenCol * 4
+                    val count = c.buf.getInt(lenOff).coerceIn(0, 4)
+                    for (elemIdx in 0 until count) {
+                        val valOff = lenOff + 4 + elemIdx * 8 + arrayValueSubSlot * 4
+                        if (valOff + 4 <= c.payload.size) {
+                            val v = c.buf.getInt(valOff)
+                            if (v in 1..500_000) {
+                                val label = if (elemIdx == 0) "effectBonus" else "effectBonus${elemIdx + 1}"
+                                fields += MonoField(
+                                    fieldPath = label,
+                                    byteOffset = valOff,
+                                    dataType = ValueDataType.INT,
+                                    currentValue = v.toString()
+                                )
+                            }
+                        }
+                    }
+                }
                 if (fields.isNotEmpty()) {
                     result += MonoTable(
                         pathId = c.pathId,
@@ -378,6 +455,60 @@ object UnityMonoBehaviourCodec {
             }
         }
         return result
+    }
+
+    /**
+     * For a verified serialized trailing array of 8-byte `(int32, int32)` pairs (e.g. `EffectEntry(typeId, value)`),
+     * determines which 4-byte sub-slot (0 or 1) holds the scaling gameplay value vs. the enum/type ID.
+     */
+    private fun detectSafePairValueSubSlot(group: List<StrippedNamedCandidate>, arrayLenCol: Int): Int {
+        val slot0 = mutableListOf<Int>()
+        val slot1 = mutableListOf<Int>()
+        for (c in group) {
+            val lenOff = c.bodyStart + arrayLenCol * 4
+            val count = c.buf.getInt(lenOff).coerceIn(0, 16)
+            for (i in 0 until count) {
+                val base = lenOff + 4 + i * 8
+                if (base + 8 <= c.payload.size) {
+                    slot0 += c.buf.getInt(base)
+                    slot1 += c.buf.getInt(base + 4)
+                }
+            }
+        }
+        if (slot0.size < 2) return -1
+        val s0Plausible = slot0.all { it in 1..500_000 }
+        val s1Plausible = slot1.all { it in 1..500_000 }
+        val s0Distinct = slot0.distinct().size
+        val s1Distinct = slot1.distinct().size
+        return when {
+            s1Plausible && s1Distinct >= 2 && s1Distinct >= s0Distinct -> 1
+            s0Plausible && s0Distinct >= 2 && s0Distinct > s1Distinct -> 0
+            else -> -1
+        }
+    }
+
+    private fun looksLikeSequentialForeignKey(positiveVals: List<Int>): Boolean {
+        val sorted = positiveVals.distinct().sorted()
+        if (sorted.size < 3) return false
+        return (sorted.last() - sorted.first()) <= sorted.size + 1
+    }
+
+    private fun isMonotonicWithObjectNumber(group: List<StrippedNamedCandidate>, col: Int): Boolean {
+        val paired = group.mapNotNull { c ->
+            val off = c.bodyStart + col * 4
+            val num = numberTokenRegex.find(c.objectName)?.value?.toIntOrNull()
+            if (num != null && off + 4 <= c.payload.size) num to c.buf.getInt(off) else null
+        }.sortedBy { it.first }
+        if (paired.size < 3) return false
+        var prev = paired.first().second
+        var hasIncrease = false
+        for (i in 1 until paired.size) {
+            val cur = paired[i].second
+            if (cur < prev) return false
+            if (cur > prev) hasIncrease = true
+            prev = cur
+        }
+        return hasIncrease
     }
 
     /**

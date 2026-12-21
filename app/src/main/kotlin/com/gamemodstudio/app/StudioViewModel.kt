@@ -400,18 +400,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openAutoTranslatePreflight() {
         val projId = activeProject.value?.id ?: return
-        val options = TranslationFilterOptions(
+        val initialOptions = TranslationFilterOptions(
             skipTechnicalStrings = preferences.aiSkipTechnicalStrings,
             cjkOnly = preferences.aiCjkOnly
         )
         viewModelScope.launch {
-            repository.analyzeAutoTranslatePreflight(projId, options)
+            repository.analyzeAutoTranslatePreflight(projId, initialOptions)
                 .onSuccess { report ->
-                    _uiState.update {
-                        it.copy(
-                            preflightFilterOptions = options,
-                            preflightReport = report
-                        )
+                    // Auto-disable CJK-only filter when project has 0 CJK lines left and real English/Latin lines waiting
+                    if (initialOptions.cjkOnly && report.uniqueStringsToSend == 0 && report.skippedNonCjkCount > 0) {
+                        val englishOptions = initialOptions.copy(cjkOnly = false)
+                        preferences.aiCjkOnly = false
+                        repository.analyzeAutoTranslatePreflight(projId, englishOptions)
+                            .onSuccess { engReport ->
+                                _uiState.update {
+                                    it.copy(
+                                        aiCjkOnly = false,
+                                        preflightFilterOptions = englishOptions,
+                                        preflightReport = engReport
+                                    )
+                                }
+                            }
+                            .onFailure {
+                                _uiState.update {
+                                    it.copy(
+                                        preflightFilterOptions = initialOptions,
+                                        preflightReport = report
+                                    )
+                                }
+                            }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                preflightFilterOptions = initialOptions,
+                                preflightReport = report
+                            )
+                        }
                     }
                 }
                 .onFailure { err ->

@@ -115,6 +115,8 @@ class AutoGameTranslationOrchestrator(
 
         val semaphore = Semaphore(concurrency.coerceIn(1, 5))
         val stateMutex = Mutex()
+        val translatedRepIds = HashSet<String>(representatives.size)
+        val repById = representatives.associateBy { it.id }
         var translatedCount = 0
         var completedBatches = 0
         var failedBatches = 0
@@ -133,70 +135,130 @@ class AutoGameTranslationOrchestrator(
             )
         )
 
-        coroutineScope {
-            tasks.map { task ->
-                async {
-                    semaphore.withPermit {
-                        ensureActive()
-                        val batchResult = runCatching {
-                            translator.translateBatchWithContext(
-                                entries = task.representatives,
-                                targetLanguage = targetLanguage,
-                                glossary = glossary,
-                                previousContext = task.previousContext
-                            )
-                        }
+        suspend fun runBatchTasks(
+            batchTasks: List<BatchTask>,
+            sem: Semaphore,
+            rejectUntranslatedEnglishEcho: Boolean,
+            totalBatchesDisplay: Int
+        ) {
+            coroutineScope {
+                batchTasks.map { task ->
+                    async {
+                        sem.withPermit {
+                            ensureActive()
+                            val batchResult = runCatching {
+                                translator.translateBatchWithContext(
+                                    entries = task.representatives,
+                                    targetLanguage = targetLanguage,
+                                    glossary = glossary,
+                                    previousContext = task.previousContext
+                                )
+                            }
 
-                        batchResult.onSuccess { repMap ->
-                            val expanded = LinkedHashMap<String, String>()
-                            for ((repId, translatedText) in repMap) {
-                                val targetIds = duplicatesByRepId[repId] ?: listOf(repId)
-                                for (targetId in targetIds) {
-                                    expanded[targetId] = translatedText
+                            batchResult.onSuccess { repMap ->
+                                val expanded = LinkedHashMap<String, String>()
+                                val acceptedRepIds = mutableListOf<String>()
+                                for ((repId, translatedText) in repMap) {
+                                    if (translatedText.isBlank()) continue
+                                    val origEntry = repById[repId]
+                                    if (rejectUntranslatedEnglishEcho &&
+                                        origEntry != null &&
+                                        isLikelyUntranslatedEnglishEcho(origEntry, translatedText, targetLanguage)
+                                    ) {
+                                        continue
+                                    }
+                                    acceptedRepIds += repId
+                                    val targetIds = duplicatesByRepId[repId] ?: listOf(repId)
+                                    for (targetId in targetIds) {
+                                        expanded[targetId] = translatedText
+                                    }
                                 }
-                            }
-                            stateMutex.withLock {
-                                if (expanded.isNotEmpty()) {
-                                    onBatchTranslated(expanded)
+                                stateMutex.withLock {
+                                    val newlyAccepted = acceptedRepIds.filter { translatedRepIds.add(it) }
+                                    val newExpanded = if (newlyAccepted.size == acceptedRepIds.size) {
+                                        expanded
+                                    } else {
+                                        val keepIds = newlyAccepted.flatMap { duplicatesByRepId[it] ?: listOf(it) }.toSet()
+                                        expanded.filterKeys { it in keepIds }
+                                    }
+                                    if (newExpanded.isNotEmpty()) {
+                                        onBatchTranslated(newExpanded)
+                                    }
+                                    translatedCount += newExpanded.size
+                                    completedBatches++
+                                    onProgress(
+                                        AutoTranslateProgress(
+                                            totalEligible = totalEligible,
+                                            translatedEntries = translatedCount,
+                                            completedBatches = completedBatches.coerceAtMost(totalBatchesDisplay),
+                                            totalBatches = totalBatchesDisplay,
+                                            skippedTechnical = skippedTech,
+                                            skippedNonCjk = skippedNonCjk,
+                                            failedBatches = failedBatches,
+                                            currentFile = task.sourceFile
+                                        )
+                                    )
                                 }
-                                translatedCount += expanded.size
-                                completedBatches++
-                                onProgress(
-                                    AutoTranslateProgress(
-                                        totalEligible = totalEligible,
-                                        translatedEntries = translatedCount,
-                                        completedBatches = completedBatches,
-                                        totalBatches = tasks.size,
-                                        skippedTechnical = skippedTech,
-                                        skippedNonCjk = skippedNonCjk,
-                                        failedBatches = failedBatches,
-                                        currentFile = task.sourceFile
+                            }.onFailure { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                                stateMutex.withLock {
+                                    failedBatches++
+                                    completedBatches++
+                                    lastError = err.message ?: err::class.java.simpleName
+                                    onProgress(
+                                        AutoTranslateProgress(
+                                            totalEligible = totalEligible,
+                                            translatedEntries = translatedCount,
+                                            completedBatches = completedBatches.coerceAtMost(totalBatchesDisplay),
+                                            totalBatches = totalBatchesDisplay,
+                                            skippedTechnical = skippedTech,
+                                            skippedNonCjk = skippedNonCjk,
+                                            failedBatches = failedBatches,
+                                            currentFile = task.sourceFile
+                                        )
                                     )
-                                )
-                            }
-                        }.onFailure { err ->
-                            if (err is kotlinx.coroutines.CancellationException) throw err
-                            stateMutex.withLock {
-                                failedBatches++
-                                completedBatches++
-                                lastError = err.message ?: err::class.java.simpleName
-                                onProgress(
-                                    AutoTranslateProgress(
-                                        totalEligible = totalEligible,
-                                        translatedEntries = translatedCount,
-                                        completedBatches = completedBatches,
-                                        totalBatches = tasks.size,
-                                        skippedTechnical = skippedTech,
-                                        skippedNonCjk = skippedNonCjk,
-                                        failedBatches = failedBatches,
-                                        currentFile = task.sourceFile
-                                    )
-                                )
+                                }
                             }
                         }
                     }
+                }.awaitAll()
+            }
+        }
+
+        // Pass 1: Parallel full-game translation
+        runBatchTasks(
+            batchTasks = tasks,
+            sem = semaphore,
+            rejectUntranslatedEnglishEcho = true,
+            totalBatchesDisplay = tasks.size
+        )
+
+        // Pass 2: Automatic cleanup retry pass for any dropped IDs, failed batches, or echoed English UI lines
+        val missedReps = representatives.filter { it.id !in translatedRepIds }
+        if (missedReps.isNotEmpty()) {
+            val retryBatchSize = minOf(safeBatchSize, 12)
+            val retryTasks = missedReps.groupBy { it.sourceFile }.flatMap { (sf, list) ->
+                list.chunked(retryBatchSize).map { chunk ->
+                    BatchTask(sourceFile = sf, representatives = chunk, previousContext = emptyList())
                 }
-            }.awaitAll()
+            }
+            val retrySem = Semaphore(minOf(concurrency.coerceIn(1, 5), 2))
+            val combinedTotal = tasks.size + retryTasks.size
+            // Reset failedBatches counter if cleanup succeeds cleanly
+            val failedBeforeRetry = failedBatches
+            failedBatches = 0
+            runBatchTasks(
+                batchTasks = retryTasks,
+                sem = retrySem,
+                rejectUntranslatedEnglishEcho = false,
+                totalBatchesDisplay = combinedTotal
+            )
+            if (missedReps.all { it.id in translatedRepIds }) {
+                failedBatches = 0
+                lastError = null
+            } else if (failedBatches == 0 && failedBeforeRetry > 0) {
+                failedBatches = failedBeforeRetry
+            }
         }
 
         AutoTranslateSummary(
@@ -207,6 +269,37 @@ class AutoGameTranslationOrchestrator(
             duplicatesReused = duplicatesReused,
             failedBatches = failedBatches,
             lastError = lastError
+        )
+    }
+
+    private fun isLikelyUntranslatedEnglishEcho(
+        entry: TranslationEntry,
+        translated: String,
+        targetLanguage: String
+    ): Boolean {
+        val targetLower = targetLanguage.lowercase()
+        if (!targetLower.contains("viet") && !targetLower.contains("việt") && targetLower != "vi") {
+            return false
+        }
+        val orig = entry.originalText.trim()
+        val trans = translated.trim()
+        if (!orig.equals(trans, ignoreCase = true)) return false
+        val sp = entry.speaker.orEmpty().lowercase()
+        if (sp.contains("charaname") || sp.contains("app_name") || sp.contains("nationflag")) return false
+        val hasAsciiLetters = orig.any { it in 'A'..'Z' || it in 'a'..'z' }
+        if (!hasAsciiLetters) return false
+        // Multi-word English sentence echoed back identically OR known English UI label echoed back
+        val hasSpace = orig.contains(' ')
+        if (hasSpace && orig.length >= 6) return true
+        return orig.lowercase() in commonEnglishUiLabels
+    }
+
+    private companion object {
+        val commonEnglishUiLabels = setOf(
+            "option", "options", "data", "information", "back", "quit", "exit", "shop", "store",
+            "done", "status", "save", "load", "menu", "start", "continue", "gallery", "settings",
+            "config", "yes", "no", "cancel", "confirm", "close", "open", "buy", "sell", "eat",
+            "beg", "sleep", "bath", "work", "play", "next", "skip", "auto", "help", "title"
         )
     }
 }

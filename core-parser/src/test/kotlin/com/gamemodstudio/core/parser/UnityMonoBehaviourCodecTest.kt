@@ -162,6 +162,73 @@ class UnityMonoBehaviourCodecTest {
         }
     }
 
+    @Test
+    fun `never exposes serialized Array size, category enums, Costume foreign IDs, or non-monotonic Osawari flags`() {
+        val objs = listOf(
+            // Exact BathSalt layout: [id, isShop, price, unlockReq, catEnum, tabEnum, ARRAY_LEN, (type, bonus)...]
+            15671L to buildSmallScriptableObject(2304L, "BathSalt_100_Default", intArrayOf(100, 0, 0, 0, 0, 2, 0)),
+            15672L to buildSmallScriptableObject(2304L, "BathSalt_101_BS_101", intArrayOf(101, 1, 100, 0, 1, 2, 0)),
+            15673L to buildSmallScriptableObject(2304L, "BathSalt_102_BS_102", intArrayOf(102, 1, 300, 0, 2, 2, 0)),
+            15674L to buildSmallScriptableObject(2304L, "BathSalt_103_BS_103", intArrayOf(103, 1, 1000, 0, 2, 2, 2, 110, 50, 130, 5)),
+            15675L to buildSmallScriptableObject(2304L, "BathSalt_104_BS_104", intArrayOf(104, 1, 2000, 171, 2, 4, 2, 110, 100, 130, 10)),
+            15676L to buildSmallScriptableObject(2304L, "BathSalt_105_BS_105", intArrayOf(105, 1, 6000, 171, 2, 4, 2, 110, 200, 130, 20)),
+            15677L to buildSmallScriptableObject(2304L, "BathSalt_106_BS_106", intArrayOf(106, 1, 15000, 171, 2, 4, 2, 110, 400, 130, 30)),
+            // Exact Ingredient layout: [id, isShop, price, unlockReq, catEnum, ARRAY_LEN, (type, bonus)...]
+            15691L to buildSmallScriptableObject(480L, "Ingredient_200_Hamburg", intArrayOf(200, 1, 100, 0, 3, 1, 123, 20)),
+            15692L to buildSmallScriptableObject(480L, "Ingredient_201_HotCake", intArrayOf(201, 1, 300, 0, 3, 1, 100, 5)),
+            15694L to buildSmallScriptableObject(480L, "Ingredient_203", intArrayOf(203, 1, 2000, 0, 3, 2, 200, 50, 210, 50)),
+            15697L to buildSmallScriptableObject(480L, "Ingredient_206", intArrayOf(206, 1, 8000, 171, 5, 2, 200, 200, 210, 200)),
+            15698L to buildSmallScriptableObject(480L, "Ingredient_207", intArrayOf(207, 1, 15000, 171, 5, 2, 200, 400, 210, 400)),
+            // Exact ImportantItem layout: [id, isShop=1 (constant!), price, unlockReq] -> MUST NOT misdetect isShop=1 as arrayLen!
+            15683L to buildSmallScriptableObject(1884L, "ImportantItem_100_Item_100", intArrayOf(100, 1, 100, 0)),
+            15684L to buildSmallScriptableObject(1884L, "ImportantItem_101_Item_101", intArrayOf(101, 1, 1000, 170)),
+            15687L to buildSmallScriptableObject(1884L, "ImportantItem_900_Item_900", intArrayOf(900, 1, 10000, 171)),
+            15689L to buildSmallScriptableObject(1884L, "ImportantItem_902_Item_902", intArrayOf(902, 1, 15000, 171)),
+            // Exact Costume layout: [id, pptrFile, pptrPath, 0, linkedItemId(100..103)]
+            15678L to buildSmallScriptableObject(2578L, "Costume_0_Default", intArrayOf(0, 0, 2594, 0, 100)),
+            15679L to buildSmallScriptableObject(2578L, "Costume_10_YShirt", intArrayOf(10, 0, 2594, 0, 100)),
+            15680L to buildSmallScriptableObject(2578L, "Costume_20_Panty_Red", intArrayOf(20, 0, 2594, 0, 101)),
+            15681L to buildSmallScriptableObject(2578L, "Costume_21_Panty_Blue", intArrayOf(21, 0, 2594, 0, 102)),
+            15682L to buildSmallScriptableObject(2578L, "Costume_30_Hadaka", intArrayOf(30, 0, 2594, 0, 103)),
+            // Exact OsawariLevel layout: [pptr1(3), pptr2(3), nonMonotonicFlag(900..14..41), levelId(1..500), subIdx(0/1)]
+            15699L to buildSmallScriptableObject(856L, "OsawariLevel_01_00", intArrayOf(0, 2499, 0, 0, 17300, 0, 900, 1, 0)),
+            15701L to buildSmallScriptableObject(856L, "OsawariLevel_02_00", intArrayOf(0, 2506, 0, 0, 18226, 0, 900, 2, 0)),
+            15709L to buildSmallScriptableObject(856L, "OsawariLevel_100_00", intArrayOf(0, 2618, 0, 0, 19068, 0, 14, 100, 0)),
+            15711L to buildSmallScriptableObject(856L, "OsawariLevel_200_00", intArrayOf(0, 2616, 0, 0, 18572, 0, 21, 200, 0)),
+            15713L to buildSmallScriptableObject(856L, "OsawariLevel_500_00", intArrayOf(0, 2511, 0, 0, 15718, 0, 41, 500, 0))
+        )
+        val assetsBytes = buildSyntheticMultiStrippedAssets(objs)
+        val tables = UnityMonoBehaviourCodec.extractTables(assetsBytes)
+
+        // 1. BathSalt_106 must ONLY expose price (15000), unlockReq (171), effectBonus (400), effectBonus2 (30)
+        //    NEVER arrayLen (2 at col 6), NEVER catEnum/tabEnum (2, 4 at col 4, 5), NEVER effectType (110, 130)!
+        val bs106 = tables.first { it.objectName == "BathSalt_106_BS_106" }
+        val bsMap = bs106.fields.associate { it.fieldPath to it.currentValue }
+        assertEquals(
+            mapOf("price" to "15000", "unlockReq" to "171", "effectBonus" to "400", "effectBonus2" to "30"),
+            bsMap
+        )
+
+        // 2. Ingredient_207 must ONLY expose price (15000), unlockReq (171), effectBonus (400), effectBonus2 (400)
+        val ing207 = tables.first { it.objectName == "Ingredient_207" }
+        val ingMap = ing207.fields.associate { it.fieldPath to it.currentValue }
+        assertEquals(
+            mapOf("price" to "15000", "unlockReq" to "171", "effectBonus" to "400", "effectBonus2" to "400"),
+            ingMap
+        )
+
+        // 2b. ImportantItem_902 must expose price (15000) and unlockReq (171) — never confused with an array length
+        val imp902 = tables.first { it.objectName == "ImportantItem_902_Item_902" }
+        assertEquals(
+            mapOf("price" to "15000", "unlockReq" to "171"),
+            imp902.fields.associate { it.fieldPath to it.currentValue }
+        )
+
+        // 3. Costume foreign-key IDs (100..103) and OsawariLevel flag/level IDs must NOT be exposed as safe stats
+        assertTrue("Costume linked item IDs must not be exposed", tables.none { it.objectName.startsWith("Costume_") })
+        assertTrue("OsawariLevel non-monotonic flag/level IDs must not be exposed", tables.none { it.objectName.startsWith("OsawariLevel_") })
+    }
+
     private fun buildSmallScriptableObject(scriptPathId: Long, objectName: String, ints: IntArray): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(leInt(0)); out.write(leLong(0L))

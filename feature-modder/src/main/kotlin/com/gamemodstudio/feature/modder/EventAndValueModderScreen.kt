@@ -823,22 +823,22 @@ private fun QuickModItemCard(
                     )
                 )
                 QuickPresetChip("+1k", StudioPalette.StatusSuccess) {
-                    val curInt = currentVal.toIntOrNull()
+                    val curInt = currentVal.toLongOrNull()
                     val curDbl = currentVal.toDoubleOrNull()
                     val next = when {
-                        curInt != null -> (curInt + 1000).toString()
-                        curDbl != null -> String.format("%.2f", curDbl + 1000.0).trimEnd('0').trimEnd('.')
+                        curInt != null -> (curInt + 1000L).coerceIn(0L, 999_999L).toString()
+                        curDbl != null -> String.format("%.2f", (curDbl + 1000.0).coerceIn(0.0, 999_999.0)).trimEnd('0').trimEnd('.')
                         else -> return@QuickPresetChip
                     }
                     inputText = next
                     onValueChange(next)
                 }
                 QuickPresetChip("x5", StudioPalette.StatusWarning) {
-                    val curInt = currentVal.toIntOrNull()
+                    val curInt = currentVal.toLongOrNull()
                     val curDbl = currentVal.toDoubleOrNull()
                     val next = when {
-                        curInt != null -> (curInt * 5).toString()
-                        curDbl != null -> String.format("%.2f", curDbl * 5.0).trimEnd('0').trimEnd('.')
+                        curInt != null -> (curInt * 5L).coerceIn(1L, 999_999L).toString()
+                        curDbl != null -> String.format("%.2f", (curDbl * 5.0).coerceIn(0.01, 999_999.0)).trimEnd('0').trimEnd('.')
                         else -> return@QuickPresetChip
                     }
                     inputText = next

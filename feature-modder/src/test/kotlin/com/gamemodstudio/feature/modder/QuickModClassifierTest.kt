@@ -183,5 +183,21 @@ class QuickModClassifierTest {
         assertEquals(ModSafetyLevel.SAFE, q3.safetyLevel)
         assertTrue(QuickModClassifier.isGaugeThresholdLike(gauge))
         assertTrue(q3.friendlyTitle.contains("Ngưỡng thanh đo"))
+
+        // Legacy tierOrUses (could be Unity enum / Array.size in old scans) must NEVER be SAFE
+        val legacyTierOrUses = GameValueRecord(
+            id = "u4",
+            projectId = "p",
+            category = "Unity MonoBehaviour",
+            sourceFile = "data.unity3d/resources.assets",
+            pathKey = "assets/bin/Data/data.unity3d::unityfs@node=resources.assets|uasset_mb@pathId=15675|off=76|type=INT|field=tierOrUses",
+            displayName = "BathSalt_104_BS_104 • tierOrUses",
+            dataType = ValueDataType.INT,
+            originalValue = "2"
+        )
+        assertTrue(
+            "tierOrUses must NOT be marked SAFE so x5 preset can never corrupt serialized arrays/enums",
+            QuickModClassifier.assessSafety(legacyTierOrUses).first != ModSafetyLevel.SAFE
+        )
     }
 }

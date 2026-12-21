@@ -290,7 +290,7 @@ private fun TranslationToolbarRow(
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(6.dp))
-            Text("Dịch toàn bộ câu chưa dịch (Chống trùng)", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Dịch toàn bộ câu chưa dịch", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         Row(

@@ -70,7 +70,7 @@ object QuickModClassifier {
         "gauge", "pleasure", "affection", "love", "bond", "trust", "favor", "intimacy",
         "speed", "spd", "rate", "fill", "multiplier", "stamina", "mana", "power", "health", "crit", "energy",
         "effect", "effectbonus", "effectbonus1", "effectbonus2", "bonus", "boost",
-        "tieroruses", "uses", "duration", "gaugethreshold", "threshold", "heal", "recover"
+        "duration", "gaugethreshold", "threshold", "heal", "recover"
     )
     private val explicitUnlockTokens = setOf(
         "unlock", "unlocked", "unlockreq", "gallery", "cg", "achieve", "achievement", "ending", "dlc", "cheat"
@@ -221,6 +221,11 @@ object QuickModClassifier {
     fun assessSafety(record: GameValueRecord): Pair<ModSafetyLevel, String> {
         if (isUnnamedBinaryConstant(record)) {
             return ModSafetyLevel.RISKY to "Hằng số nhị phân không rõ tên — có thể là mã trạng thái hoặc chỉ mục mảng, dễ lỗi khi vào game."
+        }
+        if (record.displayName.contains("tierOrUses", ignoreCase = true) ||
+            record.pathKey.contains("field=tierOrUses", ignoreCase = true)
+        ) {
+            return ModSafetyLevel.RISKY to "Trường cấu trúc/enum cũ (tierOrUses) — có thể là độ dài mảng Unity, không nên sửa để tránh crash. Hãy bấm Quét biến để làm mới."
         }
         val varNameTokens = extractVariableNameTokens(record)
         val tokens = extractSemanticTokens(record)
