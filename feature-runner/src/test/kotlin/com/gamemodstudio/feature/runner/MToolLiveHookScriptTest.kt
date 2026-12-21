@@ -55,6 +55,9 @@ class MToolLiveHookScriptTest {
         // Speed multiplier invariant: MUST hook SceneManager.updateScene (never loop updateMain which multiplies requestUpdate/rAF exponentially!)
         assertTrue("Must hook SceneManager.updateScene for safe speed multiplier", script.contains("SceneManager.updateScene"))
         assertFalse("Must never override SceneManager.updateMain in a loop", script.contains("SceneManager.updateMain = function"))
+        // Android audio invariant: override AudioManager.audioFileExt so PC MV games (.ogg/.rpgmvo) play on Android WebView
+        assertTrue("Must patch AudioManager.audioFileExt for Android OGG/RPGMVO playback", script.contains("AudioManager.audioFileExt"))
+        assertTrue("Must disable Html5Audio fallback for encrypted WebAudio", script.contains("AudioManager.shouldUseHtml5Audio"))
     }
 
     @Test

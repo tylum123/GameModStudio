@@ -158,4 +158,30 @@ class LocalGameHttpServerTest {
             server.stop()
         }
     }
+
+    @Test
+    fun fallsBackBetweenOggAndM4aEncryptedAudioExtensions() {
+        val dir = tempFolder.newFolder("audio_fallback")
+        File(dir, "index.html").writeText("<html><body>OK</body></html>")
+        File(dir, "audio/bgm").apply { mkdirs() }
+        File(dir, "audio/bgm/pc_only.rpgmvo").writeBytes(byteArrayOf(11, 22, 33))
+        File(dir, "audio/bgm/mobile_only.rpgmvm").writeBytes(byteArrayOf(44, 55, 66, 77))
+
+        val server = LocalGameHttpServer(gameRootDir = dir, enableHookInjection = false)
+        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        try {
+            val base = server.baseUrl()
+            // Requesting .rpgmvm when only .rpgmvo exists must transparently serve .rpgmvo
+            val c1 = URL("$base/audio/bgm/pc_only.rpgmvm").openConnection() as HttpURLConnection
+            assertEquals(200, c1.responseCode)
+            assertEquals(3, c1.inputStream.readBytes().size)
+
+            // Requesting .rpgmvo when only .rpgmvm exists must transparently serve .rpgmvm
+            val c2 = URL("$base/audio/bgm/mobile_only.rpgmvo").openConnection() as HttpURLConnection
+            assertEquals(200, c2.responseCode)
+            assertEquals(4, c2.inputStream.readBytes().size)
+        } finally {
+            server.stop()
+        }
+    }
 }

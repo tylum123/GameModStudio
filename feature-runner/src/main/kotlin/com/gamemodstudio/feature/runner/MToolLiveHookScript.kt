@@ -280,6 +280,29 @@ object MToolLiveHookScript {
                     }
                 }
 
+                if (typeof AudioManager !== 'undefined' && !AudioManager.__gmsAudioPatched) {
+                    AudioManager.__gmsAudioPatched = true;
+                    // Android Chromium WebView natively decodes OGG/Vorbis via WebAudio; RPG Maker MV's
+                    // legacy !Utils.isMobileDevice() check forced .m4a/.rpgmvm, causing 404 silence on PC games.
+                    AudioManager.audioFileExt = function() {
+                        if (typeof WebAudio !== 'undefined' && typeof WebAudio.canPlayOgg === 'function' && WebAudio.canPlayOgg()) {
+                            return '.ogg';
+                        }
+                        return '.m4a';
+                    };
+                    AudioManager.shouldUseHtml5Audio = function() { return false; };
+                    const unlockAudio = function() {
+                        try {
+                            if (typeof WebAudio !== 'undefined' && WebAudio._context && WebAudio._context.state === 'suspended') {
+                                WebAudio._context.resume();
+                            }
+                        } catch (_) {}
+                    };
+                    window.addEventListener('touchstart', unlockAudio, { passive: true });
+                    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+                    window.addEventListener('keydown', unlockAudio, { passive: true });
+                }
+
                 if (typeof StorageManager !== 'undefined' && !StorageManager.__gmsPatched) {
                     StorageManager.__gmsPatched = true;
                     // Critical invariant: since window.require/process are shimmed for PC plugins,

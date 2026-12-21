@@ -187,8 +187,32 @@ class LocalGameHttpServer(
                 return canonical
             }
         }
+
+        // 3. Cross-format RPG Maker audio fallback (.rpgmvm <-> .rpgmvo, .m4a <-> .ogg)
+        val altAudioRel = alternateAudioPath(normalized)
+        if (altAudioRel != null) {
+            for (base in baseDirs) {
+                val candidate = File(base, altAudioRel).takeIf { it.isFile }
+                    ?: resolveCaseInsensitive(base, altAudioRel)
+                    ?: continue
+                val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: continue
+                if (allowedRoots.any { canonical.path.startsWith(it) } && canonical.isFile) {
+                    resolvedPathCache[normalized] = canonical
+                    return canonical
+                }
+            }
+        }
+
         missingPathCache.add(normalized)
         return null
+    }
+
+    private fun alternateAudioPath(relPath: String): String? = when {
+        relPath.endsWith(".rpgmvm", ignoreCase = true) -> relPath.dropLast(7) + ".rpgmvo"
+        relPath.endsWith(".rpgmvo", ignoreCase = true) -> relPath.dropLast(7) + ".rpgmvm"
+        relPath.endsWith(".m4a", ignoreCase = true) -> relPath.dropLast(4) + ".ogg"
+        relPath.endsWith(".ogg", ignoreCase = true) -> relPath.dropLast(4) + ".m4a"
+        else -> null
     }
 
     private fun normalizeRelativePath(raw: String): String {

@@ -328,7 +328,19 @@ private class AssetPortHttpServer(
         }
 
         val assetPath = "game/$cleanPath"
-        val stream: InputStream? = runCatching { assets.open(assetPath) }.getOrNull()
+        var stream: InputStream? = runCatching { assets.open(assetPath) }.getOrNull()
+        if (stream == null) {
+            val altPath = when {
+                cleanPath.endsWith(".rpgmvm", ignoreCase = true) -> cleanPath.dropLast(7) + ".rpgmvo"
+                cleanPath.endsWith(".rpgmvo", ignoreCase = true) -> cleanPath.dropLast(7) + ".rpgmvm"
+                cleanPath.endsWith(".m4a", ignoreCase = true) -> cleanPath.dropLast(4) + ".ogg"
+                cleanPath.endsWith(".ogg", ignoreCase = true) -> cleanPath.dropLast(4) + ".m4a"
+                else -> null
+            }
+            if (altPath != null) {
+                stream = runCatching { assets.open("game/$altPath") }.getOrNull()
+            }
+        }
         if (stream == null) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Asset not found: $cleanPath")
         }
@@ -456,6 +468,14 @@ private class AssetPortHttpServer(
                 if (typeof StorageManager !== 'undefined' && !StorageManager.__gmsPortPatched) {
                   StorageManager.__gmsPortPatched = true;
                   StorageManager.isLocalMode = function(){ return false; };
+                }
+                if (typeof AudioManager !== 'undefined' && !AudioManager.__gmsPortAudioPatched) {
+                  AudioManager.__gmsPortAudioPatched = true;
+                  AudioManager.audioFileExt = function() {
+                    if (typeof WebAudio !== 'undefined' && WebAudio.canPlayOgg && WebAudio.canPlayOgg()) return '.ogg';
+                    return '.m4a';
+                  };
+                  AudioManager.shouldUseHtml5Audio = function(){ return false; };
                 }
               }
               document.addEventListener('DOMContentLoaded', patchStorageMode);
