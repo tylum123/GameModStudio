@@ -1,14 +1,17 @@
 # GameModStudio — Session Progress
 
 ## Current Status
-- **Release:** `v1.1.5` (`versionCode = 24`)
+- **Release:** `v1.1.6` (`versionCode = 25`)
 - **Primary Workspace:** `C:\Users\MyPC\.gemini\antigravity\scratch\GameModStudio`
 - **Desktop Mirror:** `C:\Users\MyPC\OneDrive\Desktop\GameModStudio`
-- **GitHub Remote:** `https://github.com/tylum123/GameModStudio` (`main`, tags `v1.0.0` .. `v1.1.5`)
+- **GitHub Remote:** `https://github.com/tylum123/GameModStudio` (`main`, tags `v1.0.0` .. `v1.1.6`)
 - **Debug APK (auto-copied on assembleDebug):** `GameModStudio-debug.apk` (bundles `assets/port-templates/gms-web-shell.apk`)
-- **Real-Device Verification:** Verified on Realme RMX3472 (Android 14, `arm64-v8a`) — zero crashes on launch across `GameModStudio v1.1.5` and live-modded `Nekomimi` (`Unity 6000.0.60f1 IL2CPP`).
+- **Real-Device Verification:** Verified on Realme RMX3472 (Android 14, `arm64-v8a`) — zero crashes on launch across `GameModStudio v1.1.6` and live-modded `Nekomimi` (`Unity 6000.0.60f1 IL2CPP`, 3,376 VN lines + 54 safe mods).
 
-## Recent Upgrades (`v1.1.1` – `v1.1.5`)
+## Recent Upgrades (`v1.1.1` – `v1.1.6`)
+- [x] **Anti-Save-Loss Vault & Dashboard `%` Progress (`v1.1.6`):**
+  - Added **Save Vault** in `ShizukuSaveBridge`, `SaveHubBottomSheet`, and `PlayAndExportScreen`: 1-tap full-package save backup (persisted in internal `save_vault/` + mirrored to `Download/GameModStudio_Saves/`) and UID-safe in-place restore (`tee` / direct overwrite) so reinstalling/updating APKs never loses saves.
+  - Updated `ProjectsDashboardScreen` so overall `Đã dịch` metric and per-project translation progress show clean `%` while keeping the `54 biến đã Mod` badge crisp and uncrowded; Room DB remains at `version = 1`.
 - [x] **Exact Serialized Array-Length & Enum Safety (`v1.1.5`, `UnityMonoBehaviourCodec` + `QuickModClassifier` + `GameModRepository`):**
   - Detects and strictly blocks Unity C++ `List<T>.Count` / `Array.size` columns (`remBytes == count * stride`) on stripped IL2CPP ScriptableObjects so `x5 Chỉ số` can never cause `EndOfStream` crashes on launch.
   - Parses trailing 8-byte `(effectTypeId, effectValue)` arrays cleanly to expose only verified scaling `effectBonus` / `effectBonus2` fields.
@@ -22,7 +25,7 @@
 - [x] **Core Platform (`v1.0.0` – `v1.1.0`):**
   - Unity `MonoBehaviour` / `I2Languages` / `TMP` Vietnamese font fallback patcher, Universal Save Hub + Shizuku bridge, PC-to-Android standalone APK Port Builder (`:port-shell`, 6 profiles), RPG Maker MV/MZ/WOLF/Godot/Ren'Py parsers & exporters.
 
-## Verification Summary (`v1.1.5`)
+## Verification Summary (`v1.1.6`)
 - Unit tests: **23 suites / 64 tests PASSED** (`0` failures, `0` errors, `0` skipped)
 - Verify Ledger (`verify/ledger.tsv`): **11 fresh, 0 stale, 0 missing**
 - Build & APK Signature (`:app:assembleDebug` + `apksigner verify`): **VERIFIED (v2)** + `gms-web-shell.apk` bundled

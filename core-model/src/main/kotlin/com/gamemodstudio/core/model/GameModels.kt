@@ -36,6 +36,7 @@ data class GameProject(
     val totalEntries: Int = 0,
     val translatedEntries: Int = 0,
     val moddedValues: Int = 0,
+    val totalModValues: Int = 0,
     val createdAtEpochMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L
 )

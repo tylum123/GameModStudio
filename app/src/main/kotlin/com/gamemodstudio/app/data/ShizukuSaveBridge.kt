@@ -27,6 +27,12 @@ class ShizukuSaveBridge(private val context: Context) {
         val hasBackup: Boolean
     )
 
+    data class VaultBackupSummary(
+        val packageName: String,
+        val fileCount: Int,
+        val lastBackupEpochMs: Long
+    )
+
     companion object {
         const val SHIZUKU_PERMISSION_REQUEST_CODE = 11042
         private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
@@ -39,6 +45,12 @@ class ShizukuSaveBridge(private val context: Context) {
 
     private val backupsRoot: File
         get() = File(context.filesDir, "save_backups").apply { mkdirs() }
+
+    private val vaultRoot: File
+        get() = File(context.filesDir, "save_vault").apply { mkdirs() }
+
+    private val publicMirrorRoot: File
+        get() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GameModStudio_Saves")
 
     fun getStatus(): ShizukuStatus {
         val installed = runCatching {
@@ -143,6 +155,116 @@ class ShizukuSaveBridge(private val context: Context) {
     }
 
     fun hasBackupFor(savePath: String): Boolean = backupFileFor(savePath).isFile
+
+    /**
+     * Backs up every save file inside `/sdcard/Android/data/<packageName>/files/` into a persistent
+     * Save Vault (`filesDir/save_vault/<pkg>/` + best-effort mirror to `Download/GameModStudio_Saves/<pkg>/`)
+     * so uninstalling an original APK to install a modded APK never loses game progress.
+     */
+    fun backupPackageSavesToVault(packageName: String): Result<Int> = runCatching {
+        val cleanPkg = packageName.trim()
+        require(safePackageRegex.matches(cleanPkg)) { "Tên gói game không hợp lệ: $cleanPkg" }
+        val saves = discoverAndroidDataSaves(cleanPkg).filter { it.packageName == cleanPkg }
+        check(saves.isNotEmpty()) {
+            "Không tìm thấy file Save nào trong Android/data/$cleanPkg/files (hãy bật Shizuku hoặc mở game 1 lần trước)."
+        }
+        val pkgVault = File(vaultRoot, cleanPkg).apply { mkdirs() }
+        val publicMirror = runCatching { File(publicMirrorRoot, cleanPkg).apply { mkdirs() } }.getOrNull()
+        var copied = 0
+        for (item in saves) {
+            val relUnderFiles = item.absolutePath.substringAfter("/files/", "").trimStart('/')
+            if (relUnderFiles.isBlank() || relUnderFiles.contains("..")) continue
+            val temp = readSaveBytesToTemp(item.absolutePath).getOrNull() ?: continue
+            try {
+                val bytes = temp.readBytes()
+                if (bytes.isNotEmpty()) {
+                    val dest = File(pkgVault, relUnderFiles)
+                    dest.parentFile?.mkdirs()
+                    dest.writeBytes(bytes)
+                    runCatching {
+                        if (publicMirror != null && publicMirror.canWrite()) {
+                            val pubDest = File(publicMirror, relUnderFiles)
+                            pubDest.parentFile?.mkdirs()
+                            pubDest.writeBytes(bytes)
+                        }
+                    }
+                    copied++
+                }
+            } finally {
+                temp.delete()
+            }
+        }
+        check(copied > 0) { "Không sao lưu được file Save nào cho $cleanPkg." }
+        copied
+    }
+
+    /**
+     * Restores backed-up save files from the Save Vault back into `/sdcard/Android/data/<packageName>/files/`
+     * using in-place overwrite (`tee` / direct stream) to preserve Android/FUSE UID ownership and avoid
+     * `UnauthorizedAccessException` in Unity / Godot games.
+     */
+    fun restorePackageSavesFromVault(packageName: String): Result<Int> = runCatching {
+        val cleanPkg = packageName.trim()
+        require(safePackageRegex.matches(cleanPkg)) { "Tên gói game không hợp lệ: $cleanPkg" }
+        val sourceDir = File(vaultRoot, cleanPkg).takeIf { it.isDirectory && it.walkTopDown().any { f -> f.isFile } }
+            ?: File(publicMirrorRoot, cleanPkg).takeIf { it.isDirectory && it.walkTopDown().any { f -> f.isFile } }
+            ?: error("Chưa có bản sao lưu Save trong Kho cho gói $cleanPkg.")
+
+        val androidDataRoot = File(Environment.getExternalStorageDirectory(), "Android/data").absolutePath
+        val filesRoot = "$androidDataRoot/$cleanPkg/files"
+        var restored = 0
+        val vaultFiles = sourceDir.walkTopDown().filter { it.isFile }.toList()
+        for (vf in vaultFiles) {
+            val rel = vf.relativeTo(sourceDir).path.replace('\\', '/')
+            val targetPath = "$filesRoot/$rel"
+            val bytes = vf.readBytes()
+            val direct = File(targetPath)
+            if (direct.parentFile?.isDirectory == true && (direct.canWrite() || direct.parentFile?.canWrite() == true)) {
+                direct.writeBytes(bytes)
+                restored++
+                continue
+            }
+            check(getStatus() == ShizukuStatus.READY) {
+                "Cần bật Shizuku để khôi phục Save vào Android/data/$cleanPkg/files (và nhớ mở game mới 1 lần trước khi khôi phục)."
+            }
+            val proc = invokeShizukuProcess(arrayOf("tee", targetPath))
+                ?: error("Shizuku không hỗ trợ ghi file trên thiết bị này.")
+            proc.outputStream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            proc.inputStream.close()
+            val code = proc.waitFor()
+            check(code == 0) {
+                "Không ghi được $rel — hãy mở game mới cài ít nhất 1 lần để Android tạo thư mục Save rồi bấm Khôi phục lại."
+            }
+            restored++
+        }
+        check(restored > 0) { "Không có file Save nào được khôi phục cho $cleanPkg." }
+        restored
+    }
+
+    fun listVaultBackups(): List<VaultBackupSummary> {
+        val summaries = LinkedHashMap<String, VaultBackupSummary>()
+        for (root in listOf(vaultRoot, publicMirrorRoot)) {
+            if (!root.isDirectory || !root.canRead()) continue
+            root.listFiles { f -> f.isDirectory && safePackageRegex.matches(f.name) }.orEmpty().forEach { pkgDir ->
+                val files = pkgDir.walkTopDown().filter { it.isFile }.toList()
+                if (files.isNotEmpty()) {
+                    val existing = summaries[pkgDir.name]
+                    val maxMod = files.maxOf { it.lastModified() }
+                    if (existing == null || maxMod > existing.lastBackupEpochMs) {
+                        summaries[pkgDir.name] = VaultBackupSummary(
+                            packageName = pkgDir.name,
+                            fileCount = files.size,
+                            lastBackupEpochMs = maxMod
+                        )
+                    }
+                }
+            }
+        }
+        return summaries.values.sortedByDescending { it.lastBackupEpochMs }
+    }
 
     private fun backupFileFor(savePath: String): File {
         val safeKey = savePath.replace('/', '_').replace('\\', '_').replace(':', '_').takeLast(120)

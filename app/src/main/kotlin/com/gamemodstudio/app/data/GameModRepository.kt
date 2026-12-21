@@ -49,6 +49,7 @@ import com.gamemodstudio.feature.translator.TranslatableTextFilter
 import com.gamemodstudio.feature.translator.TranslationFilterOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -80,8 +81,15 @@ class GameModRepository(
     private fun activeTranslator(): BatchTranslationService =
         if (preferences.aiProvider == AiProviderType.GEMINI) geminiTranslator else deepSeekTranslator
 
-    fun observeProjects(): Flow<List<GameProject>> =
-        database.projectDao().observeProjects().map { list -> list.map { it.toDomain() } }
+    fun observeProjects(): Flow<List<GameProject>> = combine(
+        database.projectDao().observeProjects(),
+        database.modValueDao().observeTotalValueCounts()
+    ) { list, valueCounts ->
+        val totalByProj = valueCounts.associate { it.projectId to it.totalValues }
+        list.map { entity ->
+            entity.toDomain().copy(totalModValues = totalByProj[entity.id] ?: 0)
+        }
+    }
 
     fun observeCategories(projectId: String): Flow<List<String>> =
         database.modValueDao().observeCategories(projectId)

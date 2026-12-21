@@ -233,6 +233,11 @@ interface TranslationDao {
     suspend fun deleteForProject(projectId: String)
 }
 
+data class ProjectValueCount(
+    val projectId: String,
+    val totalValues: Int
+)
+
 @Dao
 interface ModValueDao {
     @Query(
@@ -270,6 +275,9 @@ interface ModValueDao {
 
     @Query("SELECT COUNT(*) FROM game_values WHERE projectId = :projectId")
     suspend fun countTotalValues(projectId: String): Int
+
+    @Query("SELECT projectId, COUNT(*) AS totalValues FROM game_values GROUP BY projectId")
+    fun observeTotalValueCounts(): Flow<List<ProjectValueCount>>
 
     @Query("SELECT COUNT(*) FROM event_nodes WHERE projectId = :projectId")
     suspend fun countTotalEvents(projectId: String): Int

@@ -105,6 +105,9 @@ fun ProjectsDashboardScreen(
     val totalLines = remember(projects) { projects.sumOf { it.totalEntries } }
     val totalTranslated = remember(projects) { projects.sumOf { it.translatedEntries } }
     val totalModded = remember(projects) { projects.sumOf { it.moddedValues } }
+    val totalTransPercent = remember(totalTranslated, totalLines) {
+        if (totalLines > 0) ((totalTranslated.toFloat() / totalLines.toFloat()).coerceIn(0f, 1f) * 100).toInt() else 0
+    }
 
     LazyColumn(
         modifier = modifier
@@ -260,9 +263,9 @@ fun ProjectsDashboardScreen(
                 )
                 MetricChip(
                     label = "Đã dịch",
-                    value = "$totalTranslated/$totalLines",
+                    value = "$totalTransPercent%",
                     accent = StudioPalette.StatusSuccess,
-                    modifier = Modifier.weight(1.4f)
+                    modifier = Modifier.weight(1.2f)
                 )
                 MetricChip(
                     label = "Biến Mod",
@@ -415,7 +418,7 @@ private fun ProjectWorkspaceCard(
     onPlayClick: () -> Unit
 ) {
     val progress = if (project.totalEntries > 0) {
-        project.translatedEntries.toFloat() / project.totalEntries.toFloat()
+        (project.translatedEntries.toFloat() / project.totalEntries.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val percent = (progress * 100).toInt()
 
@@ -508,18 +511,37 @@ private fun ProjectWorkspaceCard(
             }
             Spacer(Modifier.weight(1f))
             Text(
-                text = "${project.translatedEntries}/${project.totalEntries} • $percent%",
-                style = MaterialTheme.typography.labelMedium,
-                color = StudioPalette.AccentCyan,
+                text = "$percent%",
+                style = MaterialTheme.typography.titleSmall,
+                color = if (percent >= 80) StudioPalette.StatusSuccess else StudioPalette.AccentCyan,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
         }
 
-        StudioProgressBar(
-            progress = progress,
-            accentColor = if (percent >= 80) StudioPalette.StatusSuccess else StudioPalette.AccentIndigo
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Tiến độ dịch • ${project.translatedEntries}/${project.totalEntries} dòng",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioPalette.TextSecondary
+                )
+                Text(
+                    text = "$percent%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (percent >= 80) StudioPalette.StatusSuccess else StudioPalette.AccentCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            StudioProgressBar(
+                progress = progress,
+                accentColor = if (percent >= 80) StudioPalette.StatusSuccess else StudioPalette.AccentIndigo
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -599,7 +621,8 @@ val SampleProjects = listOf(
         internalWorkspacePath = "workspaces/proj_rpg_mz_01",
         totalEntries = 14820,
         translatedEntries = 9640,
-        moddedValues = 12
+        moddedValues = 12,
+        totalModValues = 20
     ),
     GameProject(
         id = "proj_wolf_02",
@@ -610,7 +633,8 @@ val SampleProjects = listOf(
         internalWorkspacePath = "workspaces/proj_wolf_02",
         totalEntries = 8450,
         translatedEntries = 2150,
-        moddedValues = 5
+        moddedValues = 5,
+        totalModValues = 10
     ),
     GameProject(
         id = "proj_apk_03",
@@ -621,7 +645,8 @@ val SampleProjects = listOf(
         internalWorkspacePath = "workspaces/proj_apk_03",
         totalEntries = 3120,
         translatedEntries = 2890,
-        moddedValues = 3
+        moddedValues = 3,
+        totalModValues = 6
     )
 )
 

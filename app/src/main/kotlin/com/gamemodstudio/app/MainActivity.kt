@@ -357,6 +357,9 @@ fun GameModStudioApp(
                                 if (project == null) notifyNoProject()
                                 else exportSignedApkLauncher.launch("${project.name.replace(' ', '_')}_modded.apk")
                             },
+                            onOpenSaveBackupHub = {
+                                viewModel.openSaveHub()
+                            },
                             onOpenPortPcToApk = {
                                 if (project == null) notifyNoProject()
                                 else viewModel.setPendingPortConfig(viewModel.preparePortConfigForProject(project))
@@ -530,9 +533,12 @@ fun GameModStudioApp(
             SaveHubBottomSheet(
                 shizukuStatus = uiState.shizukuStatus,
                 discoveredSaves = uiState.discoveredSaves,
+                vaultBackups = uiState.vaultBackups,
                 isScanning = uiState.isScanningSaves,
                 onRequestShizuku = viewModel::requestShizukuPermission,
                 onRescan = { viewModel.openSaveHub(it) },
+                onBackupPackageToVault = viewModel::backupPackageSavesToVault,
+                onRestorePackageFromVault = viewModel::restorePackageSavesFromVault,
                 onSelectAndroidSave = viewModel::openAndroidDataSaveForEdit,
                 onRestoreBackup = viewModel::restoreAndroidDataSaveBackup,
                 onPickManualSafFile = {
@@ -1403,15 +1409,21 @@ private fun GlassBottomNavigationBar(
 private fun SaveHubBottomSheet(
     shizukuStatus: ShizukuSaveBridge.ShizukuStatus,
     discoveredSaves: List<ShizukuSaveBridge.DiscoveredSaveFile>,
+    vaultBackups: List<ShizukuSaveBridge.VaultBackupSummary>,
     isScanning: Boolean,
     onRequestShizuku: () -> Unit,
     onRescan: (String?) -> Unit,
+    onBackupPackageToVault: (String) -> Unit,
+    onRestorePackageFromVault: (String) -> Unit,
     onSelectAndroidSave: (String) -> Unit,
     onRestoreBackup: (String) -> Unit,
     onPickManualSafFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var filterPkg by remember { mutableStateOf("") }
+    val discoveredPackages = remember(discoveredSaves) {
+        discoveredSaves.map { it.packageName }.distinct()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1476,6 +1488,60 @@ private fun SaveHubBottomSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // Save Vault: 1-tap backup before uninstalling original APK & 1-tap restore after installing modded APK
+            if (vaultBackups.isNotEmpty() || discoveredPackages.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioPalette.SurfaceCard,
+                    border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Kho Chống Mất Save (Save Vault)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = StudioPalette.AccentCyan
+                        )
+                        Text(
+                            text = "Sao lưu trước khi gỡ APK gốc; cài bản Mod xong mở game 1 lần rồi bấm Khôi phục.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioPalette.TextSecondary
+                        )
+                        if (discoveredPackages.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(discoveredPackages.take(6), key = { "bak_$it" }) { pkg ->
+                                    OutlinedButton(
+                                        onClick = { onBackupPackageToVault(pkg) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Sao lưu: ${pkg.substringAfterLast('.')}", style = MaterialTheme.typography.labelSmall, color = StudioPalette.StatusSuccess)
+                                    }
+                                }
+                            }
+                        }
+                        if (vaultBackups.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(vaultBackups.take(6), key = { "res_${it.packageName}" }) { vb ->
+                                    Button(
+                                        onClick = { onRestorePackageFromVault(vb.packageName) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.StatusWarning),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            "Khôi phục: ${vb.packageName.substringAfterLast('.')} (${vb.fileCount} file)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StudioPalette.CanvasDeep
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if (isScanning) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = StudioPalette.AccentCyan)

@@ -109,6 +109,7 @@ data class StudioUiState(
     val showSaveHubSheet: Boolean = false,
     val shizukuStatus: ShizukuSaveBridge.ShizukuStatus = ShizukuSaveBridge.ShizukuStatus.NOT_INSTALLED,
     val discoveredSaves: List<ShizukuSaveBridge.DiscoveredSaveFile> = emptyList(),
+    val vaultBackups: List<ShizukuSaveBridge.VaultBackupSummary> = emptyList(),
     val isScanningSaves: Boolean = false,
     val isRescanningModValues: Boolean = false,
     val isPortingApk: Boolean = false,
@@ -779,13 +780,40 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showSaveHubSheet = true, shizukuStatus = status, isScanningSaves = true) }
         viewModelScope.launch {
             val found = repository.discoverAndroidDataSaves(packageFilter)
+            val vaults = repository.shizukuBridge.listVaultBackups()
             _uiState.update {
                 it.copy(
                     shizukuStatus = repository.shizukuBridge.getStatus(),
                     discoveredSaves = found,
+                    vaultBackups = vaults,
                     isScanningSaves = false
                 )
             }
+        }
+    }
+
+    fun backupPackageSavesToVault(packageName: String) {
+        viewModelScope.launch {
+            repository.shizukuBridge.backupPackageSavesToVault(packageName)
+                .onSuccess { count ->
+                    _uiState.update { it.copy(vaultBackups = repository.shizukuBridge.listVaultBackups()) }
+                    _messages.tryEmit("Đã sao lưu an toàn $count file Save của $packageName vào Kho (kèm bản dự phòng ở Download/GameModStudio_Saves)!")
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Lỗi sao lưu Save: ${err.message}")
+                }
+        }
+    }
+
+    fun restorePackageSavesFromVault(packageName: String) {
+        viewModelScope.launch {
+            repository.shizukuBridge.restorePackageSavesFromVault(packageName)
+                .onSuccess { count ->
+                    _messages.tryEmit("Đã khôi phục $count file Save cho $packageName (giữ nguyên quyền ghi, vào game chơi tiếp ngay)!")
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Lỗi khôi phục Save: ${err.message}")
+                }
         }
     }
 

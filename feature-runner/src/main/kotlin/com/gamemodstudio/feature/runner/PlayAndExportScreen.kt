@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +61,7 @@ fun PlayAndExportScreen(
     onExportManualTransJson: () -> Unit,
     onExportPatchedFolder: () -> Unit,
     onRepackAndSignApk: () -> Unit,
+    onOpenSaveBackupHub: () -> Unit = {},
     onOpenPortPcToApk: () -> Unit = {},
     isPortingApk: Boolean = false,
     isWebRunnable: Boolean = true,
@@ -121,6 +123,7 @@ fun PlayAndExportScreen(
                     onExportManualTransJson = onExportManualTransJson,
                     onExportPatchedFolder = onExportPatchedFolder,
                     onRepackAndSignApk = onRepackAndSignApk,
+                    onOpenSaveBackupHub = onOpenSaveBackupHub,
                     onOpenPortPcToApk = onOpenPortPcToApk,
                     isPortingApk = isPortingApk
                 )
@@ -255,6 +258,7 @@ fun PlayAndExportScreen(
                     onExportManualTransJson = onExportManualTransJson,
                     onExportPatchedFolder = onExportPatchedFolder,
                     onRepackAndSignApk = onRepackAndSignApk,
+                    onOpenSaveBackupHub = onOpenSaveBackupHub,
                     onOpenPortPcToApk = onOpenPortPcToApk,
                     isPortingApk = isPortingApk
                 )
@@ -326,6 +330,7 @@ private fun ExportAndPortCard(
     onExportManualTransJson: () -> Unit,
     onExportPatchedFolder: () -> Unit,
     onRepackAndSignApk: () -> Unit,
+    onOpenSaveBackupHub: () -> Unit,
     onOpenPortPcToApk: () -> Unit,
     isPortingApk: Boolean
 ) {
@@ -346,9 +351,16 @@ private fun ExportAndPortCard(
         ExportActionButton(
             icon = Icons.Rounded.Android,
             title = "Đóng gói & Ký lại APK (v2/v3)",
-            subtitle = "Gộp bản dịch, biến đã Mod, tự vá phông Việt Unity & ký số cài ngay",
+            subtitle = "Gộp bản dịch, biến Mod & ký cố định bằng khóa riêng (cập nhật đè giữ nguyên Save)",
             accent = StudioPalette.StatusSuccess,
             onClick = onRepackAndSignApk
+        )
+        ExportActionButton(
+            icon = Icons.Rounded.Save,
+            title = "Kho Sao lưu & Khôi phục Save (Chống mất Save)",
+            subtitle = "Bấm Sao lưu trước khi gỡ APK gốc lần đầu; mở game mới 1 lần rồi bấm Khôi phục",
+            accent = StudioPalette.AccentCyan,
+            onClick = onOpenSaveBackupHub
         )
         ExportActionButton(
             icon = Icons.Rounded.UploadFile,
