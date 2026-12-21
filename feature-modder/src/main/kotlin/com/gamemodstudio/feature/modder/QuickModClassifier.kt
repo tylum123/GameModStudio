@@ -47,30 +47,38 @@ object QuickModClassifier {
     const val PRESET_UNLOCK_ALL_ON = "UNLOCK_ALL_ON"
 
     private val camelRegex = Regex("""(?<=[a-z])(?=[A-Z])""")
-    private val nonAlnumRegex = Regex("""[^a-z0-9]+""")
+    private val nonAlnumRegex = Regex("""[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+""")
 
     private val moneyTokens = setOf(
         "money", "gold", "coin", "coins", "cash", "wallet", "gem", "gems", "diamond",
         "yen", "okane", "shojikin", "kane", "fund", "funds", "credit", "credits",
         "point", "points", "pt", "pts", "medal", "medals", "ticket", "tickets", "chip", "chips",
         "balance", "bank", "salary", "wage", "pay", "income", "earning", "earnings",
-        "reward", "bonus", "currency"
+        "reward", "bonus", "currency", "所持金", "取得金額", "金額"
     )
-    private val priceTokens = setOf("price", "cost", "shop", "drop", "loot", "stock", "qty", "item", "items")
+    private val priceTokens = setOf("price", "cost", "shop", "drop", "loot", "stock", "qty", "item", "items", "販売価格", "価格")
     private val statTokens = setOf(
         "hp", "mp", "sp", "atk", "attack", "def", "defense", "dmg", "damage", "exp", "level", "lvl",
         "gauge", "pleasure", "affection", "love", "bond", "trust", "favor", "intimacy",
         "speed", "spd", "rate", "fill", "multiplier",
         "stamina", "mana", "power", "health", "crit", "max", "day", "days", "energy",
         "effect", "effectbonus", "effectbonus1", "effectbonus2", "bonus", "boost",
-        "tieroruses", "uses", "duration", "gaugethreshold", "threshold", "leveltier", "heal", "recover"
+        "tieroruses", "uses", "duration", "gaugethreshold", "threshold", "leveltier", "heal", "recover",
+        "最大hp", "最大sp", "hp回復", "sp回復", "回復", "精力", "最大精力", "行動力", "最大行動力",
+        "攻撃力", "基本攻撃力", "防御力", "基本防御力", "精神攻撃", "精神防御", "敏捷性", "取得経験値", "経験値",
+        "信頼度", "妹信頼度", "好感度", "感度", "妹感度", "機嫌", "妹機嫌", "快感", "妹快感",
+        "スタミナ", "スタミナ消費", "体力", "睡眠深さ", "最大睡眠深さ", "入手率", "レベル", "限界レベル", "最大所持数", "限界値"
     )
     private val safeStatTokens = setOf(
         "hp", "mp", "sp", "atk", "attack", "def", "defense", "dmg", "damage", "exp",
         "gauge", "pleasure", "affection", "love", "bond", "trust", "favor", "intimacy",
         "speed", "spd", "rate", "fill", "multiplier", "stamina", "mana", "power", "health", "crit", "energy",
         "effect", "effectbonus", "effectbonus1", "effectbonus2", "bonus", "boost",
-        "duration", "gaugethreshold", "threshold", "heal", "recover"
+        "duration", "gaugethreshold", "threshold", "heal", "recover",
+        "最大hp", "最大sp", "hp回復", "sp回復", "回復", "精力", "最大精力", "行動力", "最大行動力",
+        "攻撃力", "基本攻撃力", "防御力", "基本防御力", "精神攻撃", "精神防御", "敏捷性", "取得経験値", "経験値",
+        "信頼度", "妹信頼度", "好感度", "感度", "妹感度", "機嫌", "妹機嫌", "快感", "妹快感",
+        "スタミナ", "スタミナ消費", "体力", "睡眠深さ", "最大睡眠深さ", "入手率", "最大所持数", "限界値"
     )
     private val explicitUnlockTokens = setOf(
         "unlock", "unlocked", "unlockreq", "gallery", "cg", "achieve", "achievement", "ending", "dlc", "cheat"
@@ -106,7 +114,8 @@ object QuickModClassifier {
 
     fun isPriceLike(record: GameValueRecord): Boolean {
         val tokens = extractSemanticTokens(record)
-        return tokens.any { it == "price" || it == "cost" }
+        return tokens.any { it == "price" || it == "cost" || it == "販売価格" || it == "価格" } ||
+            record.displayName.contains("販売価格")
     }
 
     fun isExplicitUnlockLike(record: GameValueRecord): Boolean {
@@ -198,7 +207,27 @@ object QuickModClassifier {
             Regex("""(?i)\bQuest\b""") to "Nhiệm vụ",
             Regex("""(?i)\bCard\b""") to "Thẻ bài",
             Regex("""(?i)\bBS_(\d+)\b""") to "#$1",
-            Regex("""(?i)\bItem_(\d+)\b""") to "#$1"
+            Regex("""(?i)\bItem_(\d+)\b""") to "#$1",
+            Regex("""所持金""") to "Tiền (所持金)",
+            Regex("""販売価格""") to "Giá bán Shop",
+            Regex("""取得金額""") to "Tiền thưởng (Gold)",
+            Regex("""取得経験値""") to "Kinh nghiệm nhận (EXP)",
+            Regex("""妹信頼度""") to "Thiện cảm / Tin cậy",
+            Regex("""信頼度""") to "Độ tin cậy / Thiện cảm",
+            Regex("""妹感度""") to "Độ nhạy",
+            Regex("""妹機嫌""") to "Tâm trạng",
+            Regex("""妹快感""") to "Khoái cảm",
+            Regex("""スタミナ消費""") to "Tiêu hao thể lực",
+            Regex("""最大HP""") to "Máu tối đa (HP)",
+            Regex("""最大SP""") to "SP tối đa",
+            Regex("""HP回復""") to "Hồi máu (HP)",
+            Regex("""SP回復""") to "Hồi SP",
+            Regex("""基本攻撃力""") to "Tấn công cơ bản (ATK)",
+            Regex("""基本防御力""") to "Phòng thủ cơ bản (DEF)",
+            Regex("""攻撃力""") to "Tấn công (ATK)",
+            Regex("""防御力""") to "Phòng thủ (DEF)",
+            Regex("""精力""") to "Thể lực / Tinh lực",
+            Regex("""行動力""") to "Điểm hành động (AP)"
         )
         for ((rx, vi) in replacements) {
             text = text.replace(rx, vi)
@@ -208,7 +237,16 @@ object QuickModClassifier {
 
     private fun translateFieldNameToVietnamese(field: String): String = when (field.lowercase()) {
         "" -> ""
-        "price", "cost" -> "Giá Shop"
+        "price", "cost", "販売価格", "価格" -> "Giá Shop"
+        "所持金" -> "Tiền tệ (所持金)"
+        "取得金額" -> "Tiền thưởng (Gold)"
+        "取得経験値" -> "Kinh nghiệm nhận (EXP)"
+        "最大hp" -> "Máu tối đa (HP)"
+        "最大sp" -> "SP tối đa"
+        "hp回復" -> "Hồi máu (HP)"
+        "sp回復" -> "Hồi SP"
+        "攻撃力", "基本攻撃力" -> "Tấn công (ATK)"
+        "防御力", "基本防御力" -> "Phòng thủ (DEF)"
         "effectbonus", "effectbonus1" -> "Điểm cộng hiệu ứng"
         "effectbonus2" -> "Điểm cộng hiệu ứng 2"
         "tieroruses" -> "Số lần dùng / Cấp hiệu lực"
@@ -241,7 +279,7 @@ object QuickModClassifier {
             return ModSafetyLevel.SAFE to "Chỉ số/giá cơ sở dữ liệu RPG Maker — an toàn để chỉnh."
         }
 
-        val hasMoneyOrPrice = tokens.any { it in moneyTokens || it == "price" || it == "cost" }
+        val hasMoneyOrPrice = tokens.any { it in moneyTokens || it == "price" || it == "cost" || it == "販売価格" || it == "価格" }
         val hasSafeStat = tokens.any { it in safeStatTokens }
         val hasExplicitUnlock = tokens.any { it in explicitUnlockTokens }
 
@@ -350,20 +388,20 @@ object QuickModClassifier {
         bucket: QuickModBucket
     ): String = when {
         tokens.any {
-            it in setOf("money", "gold", "coin", "coins", "cash", "wallet", "yen", "okane", "shojikin", "kane", "fund", "funds", "credit", "credits", "balance", "bank", "salary", "wage", "pay", "income", "currency")
+            it in setOf("money", "gold", "coin", "coins", "cash", "wallet", "yen", "okane", "shojikin", "kane", "fund", "funds", "credit", "credits", "balance", "bank", "salary", "wage", "pay", "income", "currency", "所持金", "取得金額", "金額")
         } -> "Tiền tệ / Vàng"
         tokens.any { it in setOf("point", "points", "pt", "pts", "medal", "medals", "ticket", "tickets", "chip", "chips") } -> "Điểm / Xu / Vé"
-        tokens.any { it == "price" || it == "cost" } -> "Giá Shop"
+        tokens.any { it == "price" || it == "cost" || it == "販売価格" || it == "価格" } -> "Giá Shop"
         tokens.any { it == "effectbonus" || it == "effectbonus1" || it == "effectbonus2" || it == "effect" || it == "bonus" || it == "boost" } -> "Hiệu ứng vật phẩm"
         tokens.any { it == "tieroruses" || it == "uses" || it == "duration" } -> "Số lần / Cấp hiệu lực"
-        tokens.any { it == "gaugethreshold" || it == "threshold" } -> "Ngưỡng lên cấp"
+        tokens.any { it == "gaugethreshold" || it == "threshold" || it == "限界値" } -> "Ngưỡng lên cấp"
         tokens.any { it == "unlockreq" } -> "Mở khóa Shop"
-        tokens.any { it == "reward" || it == "drop" || it == "loot" } -> "Phần thưởng / Rơi đồ"
-        tokens.any { it == "gauge" || it == "pleasure" } -> "Thanh đo Gauge"
-        tokens.any { it == "affection" || it == "love" || it == "bond" || it == "trust" || it == "favor" || it == "intimacy" } -> "Thiện cảm"
-        tokens.any { it == "hp" || it == "health" } -> "Máu (HP)"
-        tokens.any { it == "atk" || it == "attack" || it == "dmg" || it == "damage" } -> "Sát thương / ATK"
-        tokens.any { it == "exp" || it == "level" || it == "lvl" } -> "Kinh nghiệm / Cấp"
+        tokens.any { it == "reward" || it == "drop" || it == "loot" || it == "入手率" } -> "Phần thưởng / Rơi đồ"
+        tokens.any { it == "gauge" || it == "pleasure" || it == "快感" || it == "妹快感" } -> "Thanh đo Gauge"
+        tokens.any { it == "affection" || it == "love" || it == "bond" || it == "trust" || it == "favor" || it == "intimacy" || it == "信頼度" || it == "妹信頼度" || it == "好感度" || it == "妹感度" || it == "感度" || it == "妹機嫌" || it == "機嫌" } -> "Thiện cảm"
+        tokens.any { it == "hp" || it == "health" || it == "最大hp" || it == "hp回復" || it == "精力" || it == "最大精力" || it == "スタミナ" || it == "スタミナ消費" || it == "体力" } -> "Máu / Thể lực"
+        tokens.any { it == "atk" || it == "attack" || it == "dmg" || it == "damage" || it == "攻撃力" || it == "基本攻撃力" } -> "Sát thương / ATK"
+        tokens.any { it == "exp" || it == "level" || it == "lvl" || it == "取得経験値" || it == "経験値" || it == "レベル" || it == "限界レベル" } -> "Kinh nghiệm / Cấp"
         tokens.any { it == "speed" || it == "spd" || it == "rate" || it == "fill" || it == "multiplier" } -> "Tốc độ / Tỷ lệ"
         tokens.any { it == "day" || it == "days" } -> "Ngày / Tiến độ"
         tokens.any { it == "unlock" || it == "unlocked" || it == "gallery" || it == "cg" || it == "achieve" || it == "achievement" } -> "Mở khóa nội dung"

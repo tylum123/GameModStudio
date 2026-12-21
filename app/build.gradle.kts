@@ -26,8 +26,8 @@ android {
         applicationId = "com.gamemodstudio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.1.7"
+        versionCode = 27
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

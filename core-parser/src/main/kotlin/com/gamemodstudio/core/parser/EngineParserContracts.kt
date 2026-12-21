@@ -38,12 +38,22 @@ class EngineDetector {
             (File(rootDir, "js/rmmz_core.js").exists() || File(rootDir, "data/MapInfos.json").exists())
         if (hasMzData) return GameEngine.RPG_MAKER_MZ
 
-        val hasWolfArchive = rootDir.listFiles()?.any {
-            it.isFile && it.extension.equals("wolf", ignoreCase = true)
-        } == true ||
-            File(rootDir, "Data/BasicData/DataBase.dat").exists() ||
-            File(rootDir, "Data/BasicData/CommonEvent.dat").exists() ||
-            (File(rootDir, "Data/MapData").listFiles()?.any { it.extension.equals("mps", ignoreCase = true) } == true)
+        val wolfCandidateRoots = listOf(
+            rootDir,
+            File(rootDir, "public"),
+            File(rootDir, "www"),
+            File(rootDir, "game")
+        ).filter { it.isDirectory }
+        val hasWolfArchive = wolfCandidateRoots.any { candidate ->
+            candidate.listFiles()?.any {
+                it.isFile && it.extension.equals("wolf", ignoreCase = true)
+            } == true ||
+                File(candidate, "Data/BasicData/DataBase.dat").exists() ||
+                File(candidate, "Data/BasicData/CommonEvent.dat").exists() ||
+                File(candidate, "data/BasicData/DataBase.dat").exists() ||
+                File(candidate, "data/BasicData/CommonEvent.dat").exists() ||
+                (File(candidate, "Data/MapData").listFiles()?.any { it.extension.equals("mps", ignoreCase = true) } == true)
+        }
         if (hasWolfArchive) return GameEngine.WOLF_RPG
 
         val gameDir = File(rootDir, "game")
@@ -92,7 +102,7 @@ class EngineDetector {
  */
 object ControlCodeProtector {
     private val tokenRegex = Regex(
-        """(\\[A-Za-z]+\[-?\d+\]|\\cself\[\d+\]|\\cdb\[[^\]]+\]|\\udb\[[^\]]+\]|\\sdb\[[^\]]+\]|\\font\[[^\]]+\]|\\s\[\d+\]|\\v\[\d+\]|\\f\[\d+\]|\\n|\\r|\\[\{\}G$.|!><\^\\E@]|(?<!\d)%\d+\$[sdif]|(?<!\d)%[sdif]|(?<!\d)%\d+(?!%)|\{[A-Za-z0-9_.-]+\}|</?(?:br|b|i|u|color|size|ruby|rt)(?:=[^>\s]+)?\s*/?>)""",
+        """(\\[A-Za-z]+\[-?\d+\]|\\cself\[\d+\]|\\self\[\d+\]|\\sys\[\d+\]|\\cdb\[[^\]]+\]|\\udb\[[^\]]+\]|\\sdb\[[^\]]+\]|\\font\[[^\]]+\]|\\s\[\d+\]|\\v\[\d+\]|\\f\[\d+\]|\\n|\\r|\\[\{\}G$.|!><\^\\E@]|(?<!\d)%\d+\$[sdif]|(?<!\d)%[sdif]|(?<!\d)%\d+(?!%)|\{[A-Za-z0-9_.-]+\}|</?(?:br|b|i|u|color|size|ruby|rt)(?:=[^>\s]+)?\s*/?>)""",
         RegexOption.IGNORE_CASE
     )
 

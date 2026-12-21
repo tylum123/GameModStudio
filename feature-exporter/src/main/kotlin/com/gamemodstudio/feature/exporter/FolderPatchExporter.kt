@@ -165,7 +165,11 @@ class FolderPatchExporter(
             } else {
                 val assetsEngine = EngineDetector().detect(assetsDir)
                 if (assetsEngine == GameEngine.WOLF_RPG) {
-                    patchWolfDataFiles(outputDir, remainingTrans, remainingMods)
+                    val (wolfTrans, restTrans) = remainingTrans.partition { it.jsonOrBinaryPath.contains("::str@") }
+                    val (wolfMods, restMods) = remainingMods.partition { it.pathKey.contains("::i32@") }
+                    patchWolfDataFiles(outputDir, wolfTrans, wolfMods)
+                    remainingTrans = restTrans
+                    remainingMods = restMods
                 } else if (assetsEngine == GameEngine.RENPY) {
                     val (renpyTrans, restTrans) = remainingTrans.partition {
                         it.jsonOrBinaryPath.substringBefore("::").endsWith(".rpy", ignoreCase = true)
@@ -815,6 +819,7 @@ class FolderPatchExporter(
         val modsByFile = mods.groupBy { it.pathKey.substringBefore("::") }
         val files = (transByFile.keys + modsByFile.keys).distinct()
 
+        val patchedFiles = mutableListOf<File>()
         for (relPath in files) {
             val target = File(outputDir, relPath)
             if (!target.isFile) continue
@@ -833,6 +838,63 @@ class FolderPatchExporter(
             }
             if (stringPatches.isNotEmpty() || intPatches.isNotEmpty()) {
                 target.writeBytes(WolfRpgParser.patchWolfBinaryBytes(target.readBytes(), stringPatches, intPatches))
+                patchedFiles += target
+            }
+        }
+        if (patchedFiles.isNotEmpty()) {
+            syncBrowserWoditorManifestAndBuild(outputDir, patchedFiles)
+        }
+    }
+
+    /**
+     * Keeps Browser Woditor (`asset_manifest.json` + `settings.js` `assetBuild`) synchronized
+     * after patching `Data/` binaries so IndexedDB asset caches invalidate cleanly on Android/Web.
+     */
+    private fun syncBrowserWoditorManifestAndBuild(outputDir: File, patchedFiles: List<File>) {
+        val candidateRoots = listOf(
+            outputDir,
+            File(outputDir, "assets"),
+            File(outputDir, "assets/public"),
+            File(outputDir, "assets/www"),
+            File(outputDir, "assets/game")
+        ).filter { it.isDirectory }
+
+        val buildStamp = "gms${System.currentTimeMillis() % 100_000_000L}"
+        for (root in candidateRoots) {
+            val manifestFile = File(root, "asset_manifest.json")
+            if (manifestFile.isFile) {
+                val initialText = runCatching { manifestFile.readText(Charsets.UTF_8) }.getOrNull()
+                if (initialText != null) {
+                    var manifestText: String = initialText
+                    var changed = false
+                    for (pf in patchedFiles) {
+                        val rel = runCatching { pf.relativeTo(root).path.replace('\\', '/') }.getOrNull() ?: continue
+                        if (rel.startsWith("..")) continue
+                        val rx = Regex("""("path"\s*:\s*"${Regex.escape(rel)}"\s*,\s*"bytes"\s*:\s*)(\d+)""")
+                        manifestText = rx.replace(manifestText) { m ->
+                            changed = true
+                            "${m.groupValues[1]}${pf.length()}"
+                        }
+                    }
+                    if (changed) {
+                        manifestFile.writeText(manifestText, Charsets.UTF_8)
+                    }
+                }
+            }
+
+            val settingsFile = File(root, "settings.js")
+            if (settingsFile.isFile) {
+                val settingsText = runCatching { settingsFile.readText(Charsets.UTF_8) }.getOrNull()
+                if (settingsText != null && settingsText.contains("assetBuild")) {
+                    val rx = Regex("""(assetBuild\s*:\s*["'])([^"']*)(["'])""")
+                    val updated = rx.replace(settingsText) { m ->
+                        val base = m.groupValues[2].substringBefore("_gms")
+                        "${m.groupValues[1]}${base}_$buildStamp${m.groupValues[3]}"
+                    }
+                    if (updated != settingsText) {
+                        settingsFile.writeText(updated, Charsets.UTF_8)
+                    }
+                }
             }
         }
     }

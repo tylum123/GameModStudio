@@ -46,25 +46,30 @@ object ModSafeRangeAdvisor {
     private val camelRegex = Regex("""(?<=[a-z])(?=[A-Z])""")
     private val nonAlnumRegex = Regex("""[^a-z0-9]+""")
 
-    private val priceTokens = setOf("price", "cost")
+    private val priceTokens = setOf("price", "cost", "販売価格", "価格")
     private val unlockReqTokens = setOf("unlockreq", "req", "requirement")
     private val moneyTokens = setOf(
         "money", "gold", "coin", "coins", "cash", "wallet", "gem", "gems", "diamond",
         "yen", "okane", "shojikin", "kane", "fund", "funds", "credit", "credits",
         "point", "points", "pt", "pts", "medal", "medals", "ticket", "tickets", "chip", "chips",
         "balance", "bank", "salary", "wage", "pay", "income", "earning", "earnings",
-        "reward", "currency"
+        "reward", "currency", "所持金", "取得金額", "金額"
     )
     private val ratioTokens = setOf(
         "speed", "spd", "rate", "fill", "multiplier", "mult", "chance", "prob",
-        "probability", "ratio", "percent", "pct", "scale", "factor"
+        "probability", "ratio", "percent", "pct", "scale", "factor",
+        "命中率", "回避率", "クリティカル", "入手率"
     )
-    private val thresholdTokens = setOf("gaugethreshold", "threshold")
-    private val levelDayTokens = setOf("level", "lvl", "day", "days", "stage", "chapter", "rank", "tier", "floor")
+    private val thresholdTokens = setOf("gaugethreshold", "threshold", "限界値")
+    private val levelDayTokens = setOf("level", "lvl", "day", "days", "stage", "chapter", "rank", "tier", "floor", "レベル", "限界レベル")
     private val nonZeroStatTokens = setOf(
         "hp", "health", "maxhp", "mp", "maxmp", "sp", "stamina", "energy",
         "atk", "attack", "def", "defense", "dmg", "damage", "power",
-        "effect", "effectbonus", "effectbonus1", "effectbonus2", "bonus", "boost", "duration"
+        "effect", "effectbonus", "effectbonus1", "effectbonus2", "bonus", "boost", "duration",
+        "最大hp", "最大sp", "hp回復", "sp回復", "回復", "精力", "最大精力", "行動力", "最大行動力",
+        "攻撃力", "基本攻撃力", "防御力", "基本防御力", "敏捷性", "取得経験値", "経験値",
+        "信頼度", "妹信頼度", "好感度", "感度", "妹感度", "機嫌", "妹機嫌", "快感", "妹快感",
+        "スタミナ", "スタミナ消費", "体力", "最大所持数"
     )
 
     fun suggestRange(
@@ -77,14 +82,17 @@ object ModSafeRangeAdvisor {
         val isInt = dataType == ValueDataType.INT
         val orig = originalValue.trim().toDoubleOrNull() ?: 0.0
         val tokens = tokenize("$name $pathKey $category")
+        val rawLower = "$name $pathKey $category".lowercase()
 
-        val isPrice = tokens.any { it in priceTokens }
+        val isPrice = tokens.any { it in priceTokens } || rawLower.contains("販売価格") || rawLower.contains("価格")
         val isUnlockReq = tokens.contains("unlockreq") || (tokens.contains("unlock") && tokens.any { it in unlockReqTokens })
-        val isMoney = !isPrice && tokens.any { it in moneyTokens }
-        val isThreshold = tokens.any { it in thresholdTokens }
-        val isRatio = tokens.any { it in ratioTokens } || (!isInt && orig > 0.0 && orig <= 10.0)
-        val isLevelOrDay = tokens.any { it in levelDayTokens }
-        val isNonZeroStat = tokens.any { it in nonZeroStatTokens }
+        val isMoney = !isPrice && (tokens.any { it in moneyTokens } || rawLower.contains("所持金") || rawLower.contains("取得金額"))
+        val isThreshold = tokens.any { it in thresholdTokens } || rawLower.contains("限界値")
+        val isRatio = tokens.any { it in ratioTokens } || (!isInt && orig > 0.0 && orig <= 10.0) ||
+            rawLower.contains("命中率") || rawLower.contains("回避率") || rawLower.contains("入手率")
+        val isLevelOrDay = tokens.any { it in levelDayTokens } || rawLower.contains("レベル")
+        val isNonZeroStat = tokens.any { it in nonZeroStatTokens } ||
+            listOf("精力", "行動力", "攻撃", "防御", "経験値", "回復", "信頼", "感度", "機嫌", "快感", "スタミナ", "体力").any { rawLower.contains(it) }
 
         val (minRec, maxRec, minHard, maxHard, hint) = when {
             isPrice -> RangeSpec(

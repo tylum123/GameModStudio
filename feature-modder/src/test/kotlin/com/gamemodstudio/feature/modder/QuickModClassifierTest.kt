@@ -200,4 +200,53 @@ class QuickModClassifierTest {
             QuickModClassifier.assessSafety(legacyTierOrUses).first != ModSafetyLevel.SAFE
         )
     }
+
+    @Test
+    fun classifiesJapaneseWolfRpgVariablesAsSafeWithVietnameseLabels() {
+        val wolfMoney = GameValueRecord(
+            id = "w1",
+            projectId = "p",
+            category = "WolfVariables",
+            sourceFile = "CommonEvent.dat",
+            pathKey = "Data/BasicData/CommonEvent.dat::i32@1200",
+            displayName = "[CE#245 夜コマンド] 所持金 (+= 500)",
+            dataType = ValueDataType.INT,
+            originalValue = "500"
+        )
+        val wolfPrice = GameValueRecord(
+            id = "w2",
+            projectId = "p",
+            category = "WolfDatabase",
+            sourceFile = "DataBase.dat",
+            pathKey = "Data/BasicData/DataBase.dat::i32@420",
+            displayName = "[アイテム] 薬草 • 販売価格",
+            dataType = ValueDataType.INT,
+            originalValue = "100"
+        )
+        val wolfTrust = GameValueRecord(
+            id = "w3",
+            projectId = "p",
+            category = "WolfVariables",
+            sourceFile = "CommonEvent.dat",
+            pathKey = "Data/BasicData/CommonEvent.dat::i32@1500",
+            displayName = "[CE#245 夜コマンド] 妹信頼度 (+= 5)",
+            dataType = ValueDataType.INT,
+            originalValue = "5"
+        )
+
+        val qMoney = QuickModClassifier.classifySingle(wolfMoney)!!
+        assertEquals(QuickModBucket.ECONOMY, qMoney.bucket)
+        assertEquals(ModSafetyLevel.SAFE, qMoney.safetyLevel)
+        assertTrue(qMoney.friendlyTitle.contains("Tiền", ignoreCase = true))
+
+        val qPrice = QuickModClassifier.classifySingle(wolfPrice)!!
+        assertEquals(QuickModBucket.ECONOMY, qPrice.bucket)
+        assertEquals(ModSafetyLevel.SAFE, qPrice.safetyLevel)
+        assertTrue(QuickModClassifier.isPriceLike(wolfPrice))
+
+        val qTrust = QuickModClassifier.classifySingle(wolfTrust)!!
+        assertEquals(QuickModBucket.STATS, qTrust.bucket)
+        assertEquals(ModSafetyLevel.SAFE, qTrust.safetyLevel)
+        assertTrue(qTrust.friendlyTitle.contains("Thiện cảm", ignoreCase = true))
+    }
 }

@@ -1,14 +1,20 @@
 # GameModStudio — Session Progress
 
 ## Current Status
-- **Release:** `v1.1.7` (`versionCode = 26`)
+- **Release:** `v1.2.0` (`versionCode = 27`)
 - **Primary Workspace:** `C:\Users\MyPC\.gemini\antigravity\scratch\GameModStudio`
 - **Desktop Mirror:** `C:\Users\MyPC\OneDrive\Desktop\GameModStudio`
-- **GitHub Remote:** `https://github.com/tylum123/GameModStudio` (`main`, tags `v1.0.0` .. `v1.1.7`)
+- **GitHub Remote:** `https://github.com/tylum123/GameModStudio` (`main`, tags `v1.0.0` .. `v1.2.0`)
 - **Debug APK (auto-copied on assembleDebug):** `GameModStudio-debug.apk` (bundles `assets/port-templates/gms-web-shell.apk`)
-- **Real-Device Verification:** Verified on Realme RMX3472 (Android 14, `arm64-v8a`) — zero crashes on launch across `GameModStudio v1.1.7` and live-modded `Nekomimi` (`Unity 6000.0.60f1 IL2CPP`, 3,376 VN lines + 54 safe mods).
+- **Real-Device Verification:** Verified on Realme RMX3472 (Android 14, `arm64-v8a`) — zero crashes across `GameModStudio v1.2.0`, Unity `Nekomimi`, and WOLF RPG (`Imouto Life 2.0.1 Eng UC` Browser Woditor).
 
-## Recent Upgrades (`v1.1.1` – `v1.1.7`)
+## Recent Upgrades (`v1.1.1` – `v1.2.0`)
+- [x] **Full Real WOLF RPG v2/v3 & Browser Woditor Support (`v1.2.0`):**
+  - Implemented byte-exact structural parsers in `WolfRpgParser` for `DataBase.dat` + `.project`, `CDataBase.dat` + `.project`, `SysDatabase.project`, `CommonEvent.dat` (`0x8E..0x92` command streams with 6-byte move headers), and `MapData/*.mps` (`WOLFM` + `0x6F` events + `0x79` pages).
+  - Extracts ONLY genuine player-facing dialogue/choices/UI text (`101`, `102`, display `122`/`150`, non-path DB strings) while skipping developer comments (`103`), internal Call-CE names (`300`), and asset paths.
+  - Extracts safe gameplay `i32` mod values from `CDataBase.dat`/`DataBase.dat` AND named `SysDatabase` T14 normal variables in `code=121` SetVariable commands (`所持金`, `販売価格`, `妹信頼度`, `妹感度`, `妹機嫌`, `妹快感`, `スタミナ消費`, `最大HP`, `攻撃力`, `防御力`, `取得経験値`, `取得金額`).
+  - Added `encodeWolfTextSafely` so Shift-JIS (WOLF v2.x) folds unmappable Vietnamese diacritics to clean ASCII instead of emitting `???` while WOLF v3.x UTF-8 preserves full Unicode.
+  - Added nested Browser Woditor Capacitor/Cordova APK detection (`assets/public/Data/`, `assets/www/Data/`, `assets/game/Data/`), Japanese WOLF variable recognition/Vietnamese labels in `QuickModClassifier` + `ModSafeRangeAdvisor`, and automatic `asset_manifest.json` byte-size sync + `settings.js` `assetBuild` cache-busting in `FolderPatchExporter`.
 - [x] **Unified Safe Range Advisor & Save Integrity Guard (`v1.1.7`):**
   - Added `ModSafeRangeAdvisor` in `core-model` shared across both **Event & Mod** (`QuickModItemCard` / `ValueModRecordCard`) and **Universal Save Editor** (`SaveEditorBottomSheet`): displays per-variable recommended safe Min–Max limits (`An toàn: min – max`), live amber/red warnings for int32 overflow (`> 2B`), negative/divide-by-zero risks, and 1-tap **"Kẹp về <val>"** safe clamping.
   - Upgraded `UniversalSaveCodec` to detect save integrity/anti-tamper fields (`checksum`, `hash`, `crc32`, `md5`, `sha256`, `hmac`, `signature`) and cleanly diagnose unsupported encrypted/binary saves (WOLF RPG `.sav`, Ren'Py Python pickle `.save`, Unity `BinaryFormatter`, Godot binary `RSRC`/`GDSC`) with clear Vietnamese guidance instead of falling through to `RpgMakerSaveCodec`.
@@ -29,7 +35,7 @@
 - [x] **Core Platform (`v1.0.0` – `v1.1.0`):**
   - Unity `MonoBehaviour` / `I2Languages` / `TMP` Vietnamese font fallback patcher, Universal Save Hub + Shizuku bridge, PC-to-Android standalone APK Port Builder (`:port-shell`, 6 profiles), RPG Maker MV/MZ/WOLF/Godot/Ren'Py parsers & exporters.
 
-## Verification Summary (`v1.1.7`)
-- Unit tests: **27 suites / 81 tests PASSED** (`0` failures, `0` errors, `0` skipped)
+## Verification Summary (`v1.2.0`)
+- Unit tests: **27 suites / 85 tests PASSED** (`0` failures, `0` errors, `0` skipped)
 - Verify Ledger (`verify/ledger.tsv`): **11 fresh, 0 stale, 0 missing**
 - Build & APK Signature (`:app:assembleDebug` + `apksigner verify`): **VERIFIED (v2)** + `gms-web-shell.apk` bundled

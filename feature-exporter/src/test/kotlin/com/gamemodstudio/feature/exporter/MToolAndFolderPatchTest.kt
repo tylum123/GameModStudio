@@ -246,4 +246,49 @@ class MToolAndFolderPatchTest {
         assertTrue(patchedCatalog.contains("\"price\": 1,"))
         assertTrue(patchedCatalog.contains("\"unlocked\": true }"))
     }
+
+    @Test
+    fun patchesBrowserWoditorWolfFolderAndUpdatesAssetManifestAndBuildVersion() = runTest {
+        val srcDir = tempFolder.newFolder("bw_wolf_src")
+        val basicDir = File(srcDir, "Data/BasicData").apply { mkdirs() }
+        val sjis = java.nio.charset.Charset.forName("MS932")
+
+        // Real WOLF DataBase.project + DataBase.dat
+        val projBytes = java.io.ByteArrayOutputStream().apply {
+            fun i32(v: Int) { write(v and 0xFF); write((v ushr 8) and 0xFF); write((v ushr 16) and 0xFF); write((v ushr 24) and 0xFF) }
+            fun str(s: String) { val b = s.toByteArray(sjis); i32(b.size + 1); write(b); write(0) }
+            i32(1); str("アイテム"); i32(2); str("アイテム名"); str("販売価格"); i32(1); str("薬草"); str("")
+            i32(0); i32(0); i32(0); i32(0); i32(0)
+        }.toByteArray()
+        val datBytes = java.io.ByteArrayOutputStream().apply {
+            fun i32(v: Int) { write(v and 0xFF); write((v ushr 8) and 0xFF); write((v ushr 16) and 0xFF); write((v ushr 24) and 0xFF) }
+            fun str(s: String) { val b = s.toByteArray(sjis); i32(b.size + 1); write(b); write(0) }
+            write(byteArrayOf(0x00, 0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D, 0x00, 0xC1.toByte()))
+            i32(1); i32(-2); i32(1); i32(2); i32(2000); i32(1000); i32(1); i32(500); str("薬草"); write(0xC1)
+        }.toByteArray()
+        File(basicDir, "DataBase.project").writeBytes(projBytes)
+        File(basicDir, "DataBase.dat").writeBytes(datBytes)
+        File(srcDir, "settings.js").writeText("""const WoditorGameSettings = { assetBuild: "20261110b" };""")
+        File(srcDir, "asset_manifest.json").writeText(
+            """{"version":1,"files":[{"path":"Data/BasicData/DataBase.dat","bytes":${datBytes.size}}]}"""
+        )
+
+        val parsed = com.gamemodstudio.core.parser.WolfRpgParser().parse("p_bw", srcDir)
+        val trans = parsed.translations.map { e ->
+            if (e.originalText == "薬草") e.copy(translatedText = "Thảo dược hồi máu") else e
+        }
+        val mods = parsed.values.map { v ->
+            if (v.displayName.contains("販売価格")) v.copy(moddedValue = "1") else v
+        }
+
+        val outDir = tempFolder.newFolder("bw_wolf_out")
+        FolderPatchExporter().applyFolderPatchWithOptions(srcDir, trans, mods, outDir, injectVietnameseFont = false)
+
+        val patchedDat = File(outDir, "Data/BasicData/DataBase.dat")
+        val updatedManifest = File(outDir, "asset_manifest.json").readText()
+        val updatedSettings = File(outDir, "settings.js").readText()
+
+        assertTrue("Manifest must reflect new byte length ${patchedDat.length()}: $updatedManifest", updatedManifest.contains("\"bytes\":${patchedDat.length()}"))
+        assertTrue("settings.js assetBuild must be bumped: $updatedSettings", !updatedSettings.contains("\"20261110b\""))
+    }
 }
