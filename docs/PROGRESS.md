@@ -1,14 +1,18 @@
 # GameModStudio — Session Progress
 
 ## Current Status
-- **Release:** `v1.2.0` (`versionCode = 27`)
+- **Release:** `v1.2.1` (`versionCode = 28`)
 - **Primary Workspace:** `C:\Users\MyPC\.gemini\antigravity\scratch\GameModStudio`
 - **Desktop Mirror:** `C:\Users\MyPC\OneDrive\Desktop\GameModStudio`
-- **GitHub Remote:** `https://github.com/tylum123/GameModStudio` (`main`, tags `v1.0.0` .. `v1.2.0`)
+- **GitHub Remote:** `https://github.com/tylum123/GameModStudio` (`main`, tags `v1.0.0` .. `v1.2.1`)
 - **Debug APK (auto-copied on assembleDebug):** `GameModStudio-debug.apk` (bundles `assets/port-templates/gms-web-shell.apk`)
-- **Real-Device Verification:** Verified on Realme RMX3472 (Android 14, `arm64-v8a`) — zero crashes across `GameModStudio v1.2.0`, Unity `Nekomimi`, and WOLF RPG (`Imouto Life 2.0.1 Eng UC` Browser Woditor).
+- **Real-Device Verification:** Verified on Realme RMX3472 (Android 14, `arm64-v8a`) — zero crashes across `GameModStudio v1.2.1`, Unity `Nekomimi`, and WOLF RPG (`Imouto Life 2.0.1 Eng UC` Browser Woditor).
 
-## Recent Upgrades (`v1.1.1` – `v1.2.0`)
+## Recent Upgrades (`v1.1.1` – `v1.2.1`)
+- [x] **WebView Runner Fix for Browser Woditor / WASM & WebGL2 (`v1.2.1`):**
+  - Fixed `GameRunnerActivity.resolveEntryError` to run self-contained Browser Woditor projects (`workspaceDir/index.html` + `woditor.wasm`) directly without falsely demanding a separate BYO runtime ZIP.
+  - Added mandatory `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin`, `HEAD`/`ETag` caching support, and case-insensitive + URL-decoded asset resolution in `LocalGameHttpServer`.
+  - Removed forced `View.LAYER_TYPE_HARDWARE` on `WebView` (keeping default `LAYER_TYPE_NONE` under `android:hardwareAccelerated="true"`) to prevent Android 12–14 WebGL2 black-screen compositing, and fixed squeezed `"Dọc"` orientation chip on portrait screens.
 - [x] **Full Real WOLF RPG v2/v3 & Browser Woditor Support (`v1.2.0`):**
   - Implemented byte-exact structural parsers in `WolfRpgParser` for `DataBase.dat` + `.project`, `CDataBase.dat` + `.project`, `SysDatabase.project`, `CommonEvent.dat` (`0x8E..0x92` command streams with 6-byte move headers), and `MapData/*.mps` (`WOLFM` + `0x6F` events + `0x79` pages).
   - Extracts ONLY genuine player-facing dialogue/choices/UI text (`101`, `102`, display `122`/`150`, non-path DB strings) while skipping developer comments (`103`), internal Call-CE names (`300`), and asset paths.
@@ -35,7 +39,7 @@
 - [x] **Core Platform (`v1.0.0` – `v1.1.0`):**
   - Unity `MonoBehaviour` / `I2Languages` / `TMP` Vietnamese font fallback patcher, Universal Save Hub + Shizuku bridge, PC-to-Android standalone APK Port Builder (`:port-shell`, 6 profiles), RPG Maker MV/MZ/WOLF/Godot/Ren'Py parsers & exporters.
 
-## Verification Summary (`v1.2.0`)
-- Unit tests: **27 suites / 85 tests PASSED** (`0` failures, `0` errors, `0` skipped)
+## Verification Summary (`v1.2.1`)
+- Unit tests: **27 suites / 86 tests PASSED** (`0` failures, `0` errors, `0` skipped)
 - Verify Ledger (`verify/ledger.tsv`): **11 fresh, 0 stale, 0 missing**
 - Build & APK Signature (`:app:assembleDebug` + `apksigner verify`): **VERIFIED (v2)** + `gms-web-shell.apk` bundled

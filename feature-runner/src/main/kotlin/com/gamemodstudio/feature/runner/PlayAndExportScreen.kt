@@ -204,7 +204,7 @@ fun PlayAndExportScreen(
                         FilterChip(
                             selected = startLandscape,
                             onClick = { startLandscape = true },
-                            label = { Text("Ngang (Khuyên dùng)", maxLines = 1) }
+                            label = { Text("Ngang", maxLines = 1) }
                         )
                         FilterChip(
                             selected = !startLandscape,

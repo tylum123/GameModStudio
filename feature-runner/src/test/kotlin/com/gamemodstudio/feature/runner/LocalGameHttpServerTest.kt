@@ -79,4 +79,42 @@ class LocalGameHttpServerTest {
             server.stop()
         }
     }
+
+    @Test
+    fun servesBrowserWoditorWithCoopCoepHeadersAndCaseInsensitivePaths() {
+        val wolfDir = tempFolder.newFolder("wolf_bw")
+        File(wolfDir, "index.html").writeText("<html><head></head><body>Woditor</body></html>")
+        File(wolfDir, "woditor.wasm").writeBytes(byteArrayOf(0x00, 0x61, 0x73, 0x6D))
+        File(wolfDir, "Data/BasicData").apply { mkdirs() }
+        File(wolfDir, "Data/BasicData/DataBase.dat").writeBytes(byteArrayOf(1, 2, 3, 4))
+        File(wolfDir, "Save").apply { mkdirs() }
+        File(wolfDir, "Save/System.sav").writeBytes(byteArrayOf(5, 6, 7, 8))
+
+        // Self-contained Browser Woditor project MUST pass entry check even when byoWoditorDir is null!
+        assertEquals(null, GameRunnerActivity.resolveEntryError(wolfDir, GameEngine.WOLF_RPG, byoWoditorDir = null))
+
+        val server = LocalGameHttpServer(
+            gameRootDir = wolfDir,
+            enableHookInjection = false
+        )
+        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        try {
+            val base = server.baseUrl()
+            val htmlConn = URL("$base/index.html").openConnection() as HttpURLConnection
+            assertEquals(200, htmlConn.responseCode)
+            assertEquals("same-origin", htmlConn.getHeaderField("Cross-Origin-Opener-Policy"))
+            assertEquals("require-corp", htmlConn.getHeaderField("Cross-Origin-Embedder-Policy"))
+
+            // Case-insensitive lookup (WOLF scripts request lowercase paths like save/system.sav or data/basicdata/database.dat)
+            val lowerSaveConn = URL("$base/save/system.sav").openConnection() as HttpURLConnection
+            assertEquals(200, lowerSaveConn.responseCode)
+            assertEquals(4, lowerSaveConn.inputStream.readBytes().size)
+
+            val lowerDbConn = URL("$base/data/basicdata/database.dat").openConnection() as HttpURLConnection
+            assertEquals(200, lowerDbConn.responseCode)
+            assertEquals(4, lowerDbConn.inputStream.readBytes().size)
+        } finally {
+            server.stop()
+        }
+    }
 }

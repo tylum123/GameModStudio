@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -126,7 +127,7 @@ class GameRunnerActivity : ComponentActivity() {
         val manualTransFile = File(workspaceDir, "ManualTransFile.json")
         val byoRuntimeDir = ByoWoditorRuntimeManager(File(filesDir, "runtimes")).resolveServeRoot()
 
-        val missingEntryError = checkRunnableEntryError(workspaceDir, engine, byoRuntimeDir)
+        val missingEntryError = resolveEntryError(workspaceDir, engine, byoRuntimeDir)
         var launchUrl: String? = null
         if (missingEntryError == null) {
             val isRpgWeb = engine == GameEngine.RPG_MAKER_MV ||
@@ -218,8 +219,10 @@ class GameRunnerActivity : ComponentActivity() {
                             factory = { ctx ->
                                 WebView(ctx).apply {
                                     setBackgroundColor(android.graphics.Color.BLACK)
-                                    if (useHardwareAccel) {
-                                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                    // Keep default LAYER_TYPE_NONE (Activity already has android:hardwareAccelerated="true");
+                                    // forcing LAYER_TYPE_HARDWARE breaks WebGL2 canvas compositing (black screen) on Android 12-14.
+                                    if (!useHardwareAccel) {
+                                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                                     }
                                     settings.apply {
                                         javaScriptEnabled = true
@@ -238,7 +241,15 @@ class GameRunnerActivity : ComponentActivity() {
                                             loadProgress = newProgress
                                         }
 
-                                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+                                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                            if (consoleMessage != null) {
+                                                Log.d(
+                                                    "GMS_WebView",
+                                                    "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                                )
+                                            }
+                                            return true
+                                        }
                                     }
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
@@ -548,28 +559,6 @@ class GameRunnerActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
-    private fun checkRunnableEntryError(
-        workspaceDir: File,
-        engine: GameEngine,
-        byoWoditorDir: File?
-    ): String? {
-        if (!workspaceDir.isDirectory) {
-            return "Thư mục dự án không còn tồn tại trong bộ nhớ."
-        }
-        if (engine == GameEngine.WOLF_RPG) {
-            return if (byoWoditorDir == null || !File(byoWoditorDir, "index.html").isFile) {
-                "Game WOLF RPG cần bạn nạp gói runtime Browser Woditor (ZIP có woditor.wasm & index.html) ở tab Chạy & Xuất trước khi khởi chạy."
-            } else null
-        }
-        val hasIndex = File(workspaceDir, "index.html").isFile ||
-            File(workspaceDir, "www/index.html").isFile ||
-            File(workspaceDir, "assets/www/index.html").isFile ||
-            File(workspaceDir, "assets/index.html").isFile
-        return if (!hasIndex) {
-            "Dự án này là game Native (${engine.name.replace('_', ' ')}), không có index.html để chạy trên WebView. Hãy quay lại tab Chạy & Xuất và dùng nút Đóng gói APK hoặc Port PC → APK."
-        } else null
-    }
-
     companion object {
         private const val EXTRA_PROJECT_NAME = "project_name"
         private const val EXTRA_WORKSPACE_PATH = "workspace_path"
@@ -579,6 +568,32 @@ class GameRunnerActivity : ComponentActivity() {
         private const val EXTRA_GPU_ACCEL = "gpu_accel"
         private const val EXTRA_START_LANDSCAPE = "start_landscape"
         private const val EXTRA_SHOW_GAMEPAD = "show_gamepad"
+
+        fun resolveEntryError(
+            workspaceDir: File,
+            engine: GameEngine,
+            byoWoditorDir: File?
+        ): String? {
+            if (!workspaceDir.isDirectory) {
+                return "Thư mục dự án không còn tồn tại trong bộ nhớ."
+            }
+            val hasBundledWebEntry = File(workspaceDir, "index.html").isFile ||
+                File(workspaceDir, "public/index.html").isFile ||
+                File(workspaceDir, "www/index.html").isFile ||
+                File(workspaceDir, "assets/public/index.html").isFile ||
+                File(workspaceDir, "assets/www/index.html").isFile ||
+                File(workspaceDir, "assets/game/index.html").isFile ||
+                File(workspaceDir, "assets/index.html").isFile
+            if (hasBundledWebEntry) {
+                return null
+            }
+            if (engine == GameEngine.WOLF_RPG) {
+                return if (byoWoditorDir == null || !File(byoWoditorDir, "index.html").isFile) {
+                    "Game WOLF RPG cần bạn nạp gói runtime Browser Woditor (ZIP có woditor.wasm & index.html) ở tab Chạy & Xuất trước khi khởi chạy."
+                } else null
+            }
+            return "Dự án này là game Native (${engine.name.replace('_', ' ')}), không có index.html để chạy trên WebView. Hãy quay lại tab Chạy & Xuất và dùng nút Đóng gói APK hoặc Port PC → APK."
+        }
 
         fun createIntent(
             context: Context,

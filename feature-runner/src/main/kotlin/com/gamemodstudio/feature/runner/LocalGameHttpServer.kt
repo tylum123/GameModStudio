@@ -3,7 +3,9 @@ package com.gamemodstudio.feature.runner
 import com.gamemodstudio.core.model.GameEngine
 import fi.iki.elonen.NanoHTTPD
 import java.io.File
+import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * High-speed local HTTP server serving unpacked PC game workspaces (RPG Maker MV/MZ
@@ -18,13 +20,15 @@ class LocalGameHttpServer(
     private val initialLiveTranslate: Boolean = true
 ) : NanoHTTPD("127.0.0.1", 0) {
 
+    private val resolvedPathCache = ConcurrentHashMap<String, File>()
+
     fun baseUrl(): String = "http://127.0.0.1:$listeningPort"
 
     override fun serve(session: IHTTPSession): Response {
         val rawUri = session.uri ?: "/"
         val cleanUri = rawUri.substringBefore('?').trimStart('/')
 
-        return when {
+        val response = when {
             cleanUri == "__gms/hook.js" -> {
                 newFixedLengthResponse(
                     Response.Status.OK,
@@ -43,8 +47,17 @@ class LocalGameHttpServer(
 
             cleanUri.startsWith("__gms/saves/") -> handleSaveEndpoint(session, cleanUri)
 
-            else -> serveGameAsset(cleanUri)
+            else -> serveGameAsset(cleanUri, session.method == Method.HEAD)
         }
+        return applyCrossOriginIsolationHeaders(response)
+    }
+
+    private fun applyCrossOriginIsolationHeaders(response: Response): Response = response.apply {
+        // Required by Browser Woditor (woditor.wasm) & Emscripten pthreads/SharedArrayBuffer
+        addHeader("Cross-Origin-Opener-Policy", "same-origin")
+        addHeader("Cross-Origin-Embedder-Policy", "require-corp")
+        addHeader("Cross-Origin-Resource-Policy", "same-origin")
+        addHeader("Access-Control-Allow-Origin", "*")
     }
 
     private fun handleSaveEndpoint(session: IHTTPSession, cleanUri: String): Response {
@@ -77,10 +90,20 @@ class LocalGameHttpServer(
         }
     }
 
-    private fun serveGameAsset(cleanUri: String): Response {
+    private fun serveGameAsset(cleanUri: String, isHead: Boolean = false): Response {
         val relPath = if (cleanUri.isBlank()) "index.html" else cleanUri
         val target = resolveSafeFile(relPath)
             ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "404 Not Found: $relPath")
+
+        val etag = "\"${target.length()}-${target.lastModified()}\""
+
+        if (isHead) {
+            return newFixedLengthResponse(Response.Status.OK, mimeTypeFor(target.name), "").apply {
+                addHeader("ETag", etag)
+                addHeader("Content-Length", target.length().toString())
+                addHeader("Cache-Control", "no-cache")
+            }
+        }
 
         if (enableHookInjection && relPath.equals("index.html", ignoreCase = true)) {
             val html = target.readText(Charsets.UTF_8)
@@ -92,38 +115,85 @@ class LocalGameHttpServer(
                     html.replaceFirst("<body>", "<body>\n$hookTag", ignoreCase = true)
                 else -> "$hookTag\n$html"
             }
-            return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", injected)
+            return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", injected).apply {
+                addHeader("ETag", etag)
+                addHeader("Cache-Control", "no-cache")
+            }
         }
 
         val mime = mimeTypeFor(target.name)
         val stream = target.inputStream().buffered()
         return newFixedLengthResponse(Response.Status.OK, mime, stream, target.length()).apply {
+            addHeader("ETag", etag)
             addHeader("Cache-Control", "no-cache")
-            if (target.extension.equals("wasm", ignoreCase = true)) {
-                addHeader("Access-Control-Allow-Origin", "*")
-            }
         }
     }
 
-    private fun resolveSafeFile(relPath: String): File? {
-        val candidates = listOfNotNull(
-            File(gameRootDir, "www/$relPath").takeIf { File(gameRootDir, "www/index.html").isFile },
-            File(gameRootDir, "assets/www/$relPath").takeIf { File(gameRootDir, "assets/www/index.html").isFile },
-            File(gameRootDir, "assets/$relPath").takeIf { File(gameRootDir, "assets/index.html").isFile },
-            File(gameRootDir, relPath),
-            runtimeOverlayDir?.let { File(it, relPath) }
+    private fun resolveSafeFile(rawRelPath: String): File? {
+        val normalized = normalizeRelativePath(rawRelPath)
+        if (normalized.isEmpty() || normalized.contains("..")) return null
+        resolvedPathCache[normalized]?.takeIf { it.isFile }?.let { return it }
+
+        val baseDirs = listOfNotNull(
+            File(gameRootDir, "www").takeIf { File(gameRootDir, "www/index.html").isFile },
+            File(gameRootDir, "public").takeIf { File(gameRootDir, "public/index.html").isFile },
+            File(gameRootDir, "assets/www").takeIf { File(gameRootDir, "assets/www/index.html").isFile },
+            File(gameRootDir, "assets/public").takeIf { File(gameRootDir, "assets/public/index.html").isFile },
+            File(gameRootDir, "assets/game").takeIf { File(gameRootDir, "assets/game/index.html").isFile },
+            File(gameRootDir, "assets").takeIf { File(gameRootDir, "assets/index.html").isFile },
+            gameRootDir,
+            runtimeOverlayDir
         )
-        for (candidate in candidates) {
-            val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: continue
-            val allowedRoots = listOfNotNull(
-                runCatching { gameRootDir.canonicalPath }.getOrNull(),
-                runtimeOverlayDir?.let { runCatching { it.canonicalPath }.getOrNull() }
-            )
+        val allowedRoots = listOfNotNull(
+            runCatching { gameRootDir.canonicalPath }.getOrNull(),
+            runtimeOverlayDir?.let { runCatching { it.canonicalPath }.getOrNull() }
+        )
+
+        // 1. Fast exact-case lookup
+        for (base in baseDirs) {
+            val candidate = File(base, normalized)
+            if (candidate.isFile) {
+                val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: continue
+                if (allowedRoots.any { canonical.path.startsWith(it) }) {
+                    resolvedPathCache[normalized] = canonical
+                    return canonical
+                }
+            }
+        }
+
+        // 2. Case-insensitive fallback (Windows WOLF/RPG Maker paths on case-sensitive Linux/Android FS)
+        for (base in baseDirs) {
+            val found = resolveCaseInsensitive(base, normalized) ?: continue
+            val canonical = runCatching { found.canonicalFile }.getOrNull() ?: continue
             if (allowedRoots.any { canonical.path.startsWith(it) } && canonical.isFile) {
+                resolvedPathCache[normalized] = canonical
                 return canonical
             }
         }
         return null
+    }
+
+    private fun normalizeRelativePath(raw: String): String {
+        val trimmed = raw.trimStart('/')
+        if (!trimmed.contains('%')) return trimmed
+        return runCatching { URLDecoder.decode(trimmed, "UTF-8") }.getOrDefault(trimmed).trimStart('/')
+    }
+
+    private fun resolveCaseInsensitive(baseDir: File, relPath: String): File? {
+        if (!baseDir.isDirectory) return null
+        var current = baseDir
+        val segments = relPath.split('/').filter { it.isNotEmpty() }
+        for (seg in segments) {
+            val exact = File(current, seg)
+            if (exact.exists()) {
+                current = exact
+                continue
+            }
+            val match = current.listFiles()?.firstOrNull { it.name.equals(seg, ignoreCase = true) }
+                ?: return null
+            current = match
+        }
+        return current.takeIf { it.isFile }
     }
 
     companion object {
