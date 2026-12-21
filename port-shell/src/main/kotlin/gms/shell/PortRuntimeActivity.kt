@@ -72,6 +72,7 @@ class PortRuntimeActivity : Activity() {
 
         val wv = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -386,6 +387,20 @@ private class AssetPortHttpServer(
     companion object {
         private val NW_SHIM_JS = """
             (function(){
+              if (typeof HTMLCanvasElement !== 'undefined' && HTMLCanvasElement.prototype) {
+                var origGetCtx = HTMLCanvasElement.prototype.getContext;
+                if (origGetCtx && !origGetCtx.__gmsOpt) {
+                  var wrappedCtx = function(type, attrs) {
+                    if (type === '2d') {
+                      var next = attrs ? Object.assign({}, attrs, { willReadFrequently: true }) : { willReadFrequently: true };
+                      return origGetCtx.call(this, type, next);
+                    }
+                    return origGetCtx.call(this, type, attrs);
+                  };
+                  wrappedCtx.__gmsOpt = true;
+                  HTMLCanvasElement.prototype.getContext = wrappedCtx;
+                }
+              }
               if (typeof window.nw === 'undefined') {
                 var noopWin = {
                   show: function(){}, hide: function(){}, close: function(){},

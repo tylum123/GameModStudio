@@ -289,6 +289,8 @@ class GameRunnerActivity : ComponentActivity() {
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
                                     setBackgroundColor(android.graphics.Color.BLACK)
+                                    // Keep WebView renderer process at top foreground priority on Android 12-14 OEMs (ColorOS/Realme)
+                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                                     // Keep default LAYER_TYPE_NONE (Activity already has android:hardwareAccelerated="true");
                                     // forcing LAYER_TYPE_HARDWARE breaks WebGL2 canvas compositing (black screen) on Android 12-14.
                                     if (!useHardwareAccel) {

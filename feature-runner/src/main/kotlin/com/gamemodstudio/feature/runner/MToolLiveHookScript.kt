@@ -28,6 +28,23 @@ object MToolLiveHookScript {
             window.__GMS_GOD_MODE__ = false;
             window.__GMS_ONE_HIT_KILL__ = false;
 
+            // Eliminate Android WebView Skia GPU->CPU readback stalls caused by RPG Maker MV/MZ
+            // plugins (PictureCallCommon, DTextPicture, Bitmap.getAlphaPixel) calling getImageData().
+            (function optimizeCanvas2dReadback() {
+                if (typeof HTMLCanvasElement === 'undefined' || !HTMLCanvasElement.prototype) return;
+                const origGetContext = HTMLCanvasElement.prototype.getContext;
+                if (!origGetContext || origGetContext.__gmsOptimized) return;
+                const wrapped = function(type, attrs) {
+                    if (type === '2d') {
+                        const nextAttrs = attrs ? Object.assign({}, attrs, { willReadFrequently: true }) : { willReadFrequently: true };
+                        return origGetContext.call(this, type, nextAttrs);
+                    }
+                    return origGetContext.call(this, type, attrs);
+                };
+                wrapped.__gmsOptimized = true;
+                HTMLCanvasElement.prototype.getContext = wrapped;
+            })();
+
             // Safe NW.js / Node.js shim so PC RPG Maker MV/MZ plugins (Wataridori_AddFileSystem,
             // LL_ShutdownAlert, etc.) calling require('fs'/'path'/'nw.gui') or process.mainModule
             // never crash on Android WebView boot.
@@ -130,12 +147,12 @@ object MToolLiveHookScript {
                 .catch(() => {});
 
             function lookupTranslation(text) {
-                if (!window.__GMS_LIVE_TRANSLATE__ || typeof text !== 'string' || text.length === 0) {
+                if (!window.__GMS_LIVE_TRANSLATE__ || __gmsMap.size === 0 || typeof text !== 'string' || text.length <= 1) {
                     return text;
                 }
                 const direct = __gmsMap.get(text);
                 if (direct !== undefined) return direct;
-                if (text.includes('\n')) {
+                if (text.indexOf('\n') !== -1) {
                     const joined = __gmsMap.get(text.replace(/\r\n/g, '\n'));
                     if (joined !== undefined) return joined;
                 }
@@ -189,6 +206,9 @@ object MToolLiveHookScript {
                     Bitmap.prototype.__gmsPatched = true;
                     const _drawText = Bitmap.prototype.drawText;
                     Bitmap.prototype.drawText = function(text, x, y, maxWidth, lineHeight, align) {
+                        if (!window.__GMS_LIVE_TRANSLATE__ || __gmsMap.size === 0 || typeof text === 'number' || text == null) {
+                            return _drawText.call(this, text, x, y, maxWidth, lineHeight, align);
+                        }
                         return _drawText.call(this, lookupTranslation(String(text)), x, y, maxWidth, lineHeight, align);
                     };
                 }
@@ -295,12 +315,20 @@ object MToolLiveHookScript {
 
                 if (typeof SceneManager !== 'undefined' && !SceneManager.__gmsSpeedPatched) {
                     SceneManager.__gmsSpeedPatched = true;
-                    const _updateMain = SceneManager.updateMain;
-                    if (typeof _updateMain === 'function') {
-                        SceneManager.updateMain = function() {
-                            const mult = Math.max(1, Math.min(8, Number(window.__GMS_SPEED_MULT__) || 1));
-                            for (let i = 0; i < mult; i++) {
-                                _updateMain.call(this);
+                    // Hook updateScene (NEVER loop updateMain, because updateMain calls renderScene()
+                    // and requestUpdate()/requestAnimationFrame(), which causes an exponential rAF fork-bomb freeze!).
+                    const _updateScene = SceneManager.updateScene;
+                    if (typeof _updateScene === 'function') {
+                        SceneManager.updateScene = function() {
+                            const mult = Math.max(1, Math.min(6, Number(window.__GMS_SPEED_MULT__) || 1));
+                            _updateScene.call(this);
+                            for (let i = 1; i < mult; i++) {
+                                if (this._scene && !this._nextScene &&
+                                    (typeof this.isCurrentSceneStarted !== 'function' || this.isCurrentSceneStarted())) {
+                                    _updateScene.call(this);
+                                } else {
+                                    break;
+                                }
                             }
                         };
                     }

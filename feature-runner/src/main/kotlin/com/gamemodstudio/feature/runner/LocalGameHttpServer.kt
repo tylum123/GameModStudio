@@ -117,7 +117,7 @@ class LocalGameHttpServer(
             ).apply {
                 setRequestMethod(Method.HEAD)
                 addHeader("ETag", etag)
-                addHeader("Cache-Control", "no-cache")
+                addHeader("Cache-Control", cacheControlFor(target.name))
             }
         }
 
@@ -138,10 +138,10 @@ class LocalGameHttpServer(
         }
 
         val mime = mimeTypeFor(target.name)
-        val stream = target.inputStream().buffered()
+        val stream = java.io.BufferedInputStream(target.inputStream(), 65536)
         return newFixedLengthResponse(Response.Status.OK, mime, stream, target.length()).apply {
             addHeader("ETag", etag)
-            addHeader("Cache-Control", "no-cache")
+            addHeader("Cache-Control", cacheControlFor(target.name))
         }
     }
 
@@ -222,6 +222,16 @@ class LocalGameHttpServer(
         fun deterministicPortFor(workspaceDir: File): Int {
             val hash = workspaceDir.name.hashCode() and 0x7FFFFFFF
             return 18100 + (hash % 900)
+        }
+
+        fun cacheControlFor(fileName: String): String {
+            return when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
+                "png", "jpg", "jpeg", "webp", "gif", "svg",
+                "rpgmvp", "rpgmvo", "rpgmvm",
+                "ogg", "m4a", "mp3", "wav",
+                "ttf", "otf", "woff", "woff2" -> "public, max-age=3600"
+                else -> "no-cache"
+            }
         }
 
         fun mimeTypeFor(fileName: String): String {

@@ -130,4 +130,32 @@ class LocalGameHttpServerTest {
             server.stop()
         }
     }
+
+    @Test
+    fun servesImmutableMediaWithLongCacheAndDynamicDataWithNoCache() {
+        val dir = tempFolder.newFolder("cache_test")
+        File(dir, "index.html").writeText("<html><body>OK</body></html>")
+        File(dir, "img").apply { mkdirs() }
+        File(dir, "img/hero.rpgmvp").writeBytes(byteArrayOf(1, 2, 3, 4))
+        File(dir, "data").apply { mkdirs() }
+        File(dir, "data/System.json").writeText("{}")
+
+        val server = LocalGameHttpServer(gameRootDir = dir, enableHookInjection = false)
+        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        try {
+            val base = server.baseUrl()
+            val imgConn = URL("$base/img/hero.rpgmvp").openConnection() as HttpURLConnection
+            assertEquals(200, imgConn.responseCode)
+            assertTrue(
+                "Static media should allow WebView RAM cache",
+                imgConn.getHeaderField("Cache-Control")?.contains("max-age=3600") == true
+            )
+
+            val jsonConn = URL("$base/data/System.json").openConnection() as HttpURLConnection
+            assertEquals(200, jsonConn.responseCode)
+            assertEquals("no-cache", jsonConn.getHeaderField("Cache-Control"))
+        } finally {
+            server.stop()
+        }
+    }
 }

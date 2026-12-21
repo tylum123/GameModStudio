@@ -50,6 +50,11 @@ class MToolLiveHookScriptTest {
         assertTrue("Must stub require('path') dirname/join", script.contains("dirname"))
         // Critical invariant: force StorageManager.isLocalMode() -> false so MV/MZ saves use web storage instead of stub fs
         assertTrue("Must force StorageManager.isLocalMode to false", script.contains("StorageManager.isLocalMode"))
+        // Performance invariant: auto-enable willReadFrequently on 2D canvases to eliminate Android WebView GPU readback stalls
+        assertTrue("Must optimize Canvas2D getContext with willReadFrequently", script.contains("willReadFrequently"))
+        // Speed multiplier invariant: MUST hook SceneManager.updateScene (never loop updateMain which multiplies requestUpdate/rAF exponentially!)
+        assertTrue("Must hook SceneManager.updateScene for safe speed multiplier", script.contains("SceneManager.updateScene"))
+        assertFalse("Must never override SceneManager.updateMain in a loop", script.contains("SceneManager.updateMain = function"))
     }
 
     @Test
