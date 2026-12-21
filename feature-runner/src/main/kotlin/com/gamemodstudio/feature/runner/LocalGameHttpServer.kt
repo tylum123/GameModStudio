@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 class LocalGameHttpServer(
     private val gameRootDir: File,
     private val translationsJsonProvider: () -> String = { "{}" },
+    private val wolfMetaJsonProvider: () -> String = { """{"vectorSizes":[],"moneyVarIndex":-1,"vars":[]}""" },
     private val savesDir: File = File(gameRootDir, "gms_saves"),
     private val runtimeOverlayDir: File? = null,
     private val enableHookInjection: Boolean = true,
@@ -44,6 +45,14 @@ class LocalGameHttpServer(
                     Response.Status.OK,
                     "application/json; charset=utf-8",
                     translationsJsonProvider()
+                )
+            }
+
+            cleanUri == "__gms/wolf_meta.json" -> {
+                newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/json; charset=utf-8",
+                    wolfMetaJsonProvider()
                 )
             }
 

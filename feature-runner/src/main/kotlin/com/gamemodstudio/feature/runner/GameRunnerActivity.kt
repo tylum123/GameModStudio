@@ -118,9 +118,19 @@ class GameRunnerActivity : ComponentActivity() {
         val byoRuntimeDir = ByoWoditorRuntimeManager(File(filesDir, "runtimes")).resolveServeRoot()
 
         val missingEntryError = resolveEntryError(workspaceDir, engine, byoRuntimeDir)
+        val isRpgWeb = isRpgMakerWebWorkspace(workspaceDir, engine)
+        val wolfMetaJson = if (missingEntryError == null && !isRpgWeb) {
+            WolfSysVarMetadataReader.extractJson(workspaceDir)
+        } else {
+            """{"vectorSizes":[],"moneyVarIndex":-1,"vars":[]}"""
+        }
+        val wasmBridgeBootstrapJs = if (!isRpgWeb) {
+            MToolWasmBridgeScript.generate() + "\nif (window.__GMS_MOD__ && window.__GMS_MOD__.setWolfMeta) { window.__GMS_MOD__.setWolfMeta($wolfMetaJson); }"
+        } else {
+            null
+        }
         var launchUrl: String? = null
         if (missingEntryError == null) {
-            val isRpgWeb = isRpgMakerWebWorkspace(workspaceDir, engine)
             val preferredPort = LocalGameHttpServer.deterministicPortFor(workspaceDir)
             val httpServer = runCatching {
                 LocalGameHttpServer(
@@ -128,6 +138,7 @@ class GameRunnerActivity : ComponentActivity() {
                     translationsJsonProvider = {
                         if (manualTransFile.isFile) manualTransFile.readText(Charsets.UTF_8) else "{}"
                     },
+                    wolfMetaJsonProvider = { wolfMetaJson },
                     runtimeOverlayDir = if (engine == GameEngine.WOLF_RPG) byoRuntimeDir else null,
                     enableHookInjection = isRpgWeb,
                     initialLiveTranslate = initialLiveTranslate,
@@ -139,6 +150,7 @@ class GameRunnerActivity : ComponentActivity() {
                     translationsJsonProvider = {
                         if (manualTransFile.isFile) manualTransFile.readText(Charsets.UTF_8) else "{}"
                     },
+                    wolfMetaJsonProvider = { wolfMetaJson },
                     runtimeOverlayDir = if (engine == GameEngine.WOLF_RPG) byoRuntimeDir else null,
                     enableHookInjection = isRpgWeb,
                     initialLiveTranslate = initialLiveTranslate,
@@ -185,8 +197,23 @@ class GameRunnerActivity : ComponentActivity() {
                 }
 
                 fun refreshCapabilities() {
-                    evalJs("window.__GMS_MOD__ ? window.__GMS_MOD__.getCapabilities() : null") { raw ->
-                        capabilities = MToolLiveCodec.parseCapabilities(raw)
+                    if (wasmBridgeBootstrapJs != null) {
+                        evalJs(
+                            """
+                            (function(){
+                              if (!window.__GMS_MOD__) {
+                                $wasmBridgeBootstrapJs
+                              }
+                              return window.__GMS_MOD__ ? window.__GMS_MOD__.getCapabilities() : null;
+                            })();
+                            """.trimIndent()
+                        ) { raw ->
+                            capabilities = MToolLiveCodec.parseCapabilities(raw)
+                        }
+                    } else {
+                        evalJs("window.__GMS_MOD__ ? window.__GMS_MOD__.getCapabilities() : null") { raw ->
+                            capabilities = MToolLiveCodec.parseCapabilities(raw)
+                        }
                     }
                 }
 

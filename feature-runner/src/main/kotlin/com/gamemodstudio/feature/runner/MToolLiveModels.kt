@@ -11,6 +11,9 @@ import kotlinx.serialization.json.longOrNull
 
 data class MToolCapabilities(
     val isRpgMaker: Boolean = false,
+    val supportsLiveVars: Boolean = false,
+    val supportsRamScan: Boolean = false,
+    val wolfAnchored: Boolean = false,
     val engineVersion: String = "WEB",
     val gold: Long = 0L,
     val speed: Int = 1,
@@ -23,9 +26,24 @@ data class MToolCapabilities(
     val frozenSwitchCount: Int = 0,
     val varCount: Int = 0,
     val switchCount: Int = 0,
+    val ramCandidateCount: Int = 0,
+    val ramPinnedCount: Int = 0,
     val mapId: Int = 0,
     val playerX: Int = 0,
     val playerY: Int = 0
+)
+
+data class LiveRamEntry(
+    val addr: Long,
+    val value: Int,
+    val label: String,
+    val pinned: Boolean,
+    val frozen: Boolean
+)
+
+data class RamScanResult(
+    val total: Int = 0,
+    val entries: List<LiveRamEntry> = emptyList()
 )
 
 data class LiveVariableItem(
@@ -92,8 +110,12 @@ object MToolLiveCodec {
         val payload = unwrapWebViewJson(raw) ?: return MToolCapabilities()
         val obj = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
             ?: return MToolCapabilities()
+        val isRpg = obj.bool("isRpgMaker")
         return MToolCapabilities(
-            isRpgMaker = obj.bool("isRpgMaker"),
+            isRpgMaker = isRpg,
+            supportsLiveVars = obj.bool("supportsLiveVars", isRpg),
+            supportsRamScan = obj.bool("supportsRamScan", false),
+            wolfAnchored = obj.bool("wolfAnchored", false),
             engineVersion = obj.str("engineVersion", "WEB"),
             gold = obj.long("gold"),
             speed = obj.int("speed", 1),
@@ -106,6 +128,8 @@ object MToolLiveCodec {
             frozenSwitchCount = obj.int("frozenSwitchCount"),
             varCount = obj.int("varCount"),
             switchCount = obj.int("switchCount"),
+            ramCandidateCount = obj.int("ramCandidateCount"),
+            ramPinnedCount = obj.int("ramPinnedCount"),
             mapId = obj.int("mapId"),
             playerX = obj.int("playerX"),
             playerY = obj.int("playerY")
@@ -116,8 +140,8 @@ object MToolLiveCodec {
         val arr = parseArray(raw) ?: return emptyList()
         return arr.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val id = obj.int("id")
-            if (id <= 0) return@mapNotNull null
+            val id = obj.int("id", -1)
+            if (id < 0) return@mapNotNull null
             LiveVariableItem(
                 id = id,
                 name = obj.str("name", "Variable #$id"),
@@ -133,8 +157,8 @@ object MToolLiveCodec {
         val arr = parseArray(raw) ?: return emptyList()
         return arr.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val id = obj.int("id")
-            if (id <= 0) return@mapNotNull null
+            val id = obj.int("id", -1)
+            if (id < 0) return@mapNotNull null
             LiveSwitchItem(
                 id = id,
                 name = obj.str("name", "Switch #$id"),
@@ -142,6 +166,27 @@ object MToolLiveCodec {
                 frozen = obj.bool("frozen")
             )
         }
+    }
+
+    fun parseRamScanResult(raw: String?): RamScanResult {
+        val payload = unwrapWebViewJson(raw) ?: return RamScanResult()
+        val obj = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+            ?: return RamScanResult()
+        val total = obj.int("total", 0)
+        val arr = obj["entries"] as? JsonArray ?: return RamScanResult(total = total)
+        val entries = arr.mapNotNull { el ->
+            val item = el as? JsonObject ?: return@mapNotNull null
+            val addr = item.long("addr", -1L)
+            if (addr < 0L) return@mapNotNull null
+            LiveRamEntry(
+                addr = addr,
+                value = item.int("value", 0),
+                label = item.str("label", "RAM 0x${addr.toString(16)}"),
+                pinned = item.bool("pinned"),
+                frozen = item.bool("frozen")
+            )
+        }
+        return RamScanResult(total = total, entries = entries)
     }
 
     fun parseCatalogItems(raw: String?): List<LiveCatalogItem> {

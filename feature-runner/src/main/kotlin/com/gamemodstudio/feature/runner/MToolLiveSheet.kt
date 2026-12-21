@@ -110,6 +110,9 @@ fun MToolLiveSheet(
     var varQuery by remember { mutableStateOf("") }
     var varOnlyNamed by remember { mutableStateOf(true) }
     var varOnlyChanged by remember { mutableStateOf(false) }
+    var showRamScannerMode by remember { mutableStateOf(false) }
+    var ramSearchInput by remember { mutableStateOf("") }
+    var ramScanResult by remember { mutableStateOf(RamScanResult()) }
 
     var switches by remember { mutableStateOf<List<LiveSwitchItem>>(emptyList()) }
     var switchQuery by remember { mutableStateOf("") }
@@ -132,6 +135,12 @@ fun MToolLiveSheet(
         val q = MToolLiveCodec.escapeJsString(varQuery)
         evalJs("window.__GMS_MOD__ ? window.__GMS_MOD__.listVariables('$q', $varOnlyNamed, $varOnlyChanged, 200) : '[]'") { raw ->
             variables = MToolLiveCodec.parseVariables(raw)
+        }
+    }
+
+    fun loadRamAll() {
+        evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramReadAll ? window.__GMS_MOD__.ramReadAll() : null") { raw ->
+            ramScanResult = MToolLiveCodec.parseRamScanResult(raw)
         }
     }
 
@@ -166,12 +175,16 @@ fun MToolLiveSheet(
         onRefreshCapabilities()
     }
 
-    LaunchedEffect(selectedTab, varQuery, varOnlyNamed, varOnlyChanged) {
-        if (selectedTab == MToolSheetTab.VARIABLES) loadVariables()
+    LaunchedEffect(selectedTab, varQuery, varOnlyNamed, varOnlyChanged, capabilities.supportsLiveVars, showRamScannerMode) {
+        if (selectedTab == MToolSheetTab.VARIABLES) {
+            if (showRamScannerMode) loadRamAll() else if (capabilities.isRpgMaker || capabilities.supportsLiveVars) loadVariables()
+        }
     }
 
-    LaunchedEffect(selectedTab, switchQuery, switchOnlyNamed, switchOnlyOn) {
-        if (selectedTab == MToolSheetTab.SWITCHES) loadSwitches()
+    LaunchedEffect(selectedTab, switchQuery, switchOnlyNamed, switchOnlyOn, capabilities.supportsLiveVars) {
+        if (selectedTab == MToolSheetTab.SWITCHES && (capabilities.isRpgMaker || capabilities.supportsLiveVars)) {
+            loadSwitches()
+        }
     }
 
     LaunchedEffect(selectedTab, catalogKind, catalogQuery) {
@@ -211,13 +224,18 @@ fun MToolLiveSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (capabilities.isRpgMaker) {
-                            "RPG Maker ${capabilities.engineVersion} • ${capabilities.varCount} biến • ${capabilities.switchCount} công tắc"
-                        } else {
-                            "Web / WOLF WASM Runtime • Pad & Phím nhanh"
+                        text = when {
+                            capabilities.isRpgMaker ->
+                                "RPG Maker ${capabilities.engineVersion} • ${capabilities.varCount} biến • ${capabilities.switchCount} công tắc"
+                            capabilities.wolfAnchored ->
+                                "WOLF WASM Live • ${capabilities.varCount} biến RAM • ${capabilities.switchCount} cờ"
+                            capabilities.supportsRamScan ->
+                                "WASM RAM Live • Sẵn sàng quét biến trực tiếp"
+                            else ->
+                                "Web / WOLF WASM Runtime • Pad & Phím nhanh"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (capabilities.isRpgMaker) StudioPalette.StatusSuccess else StudioPalette.AccentCyan,
+                        color = if (capabilities.isRpgMaker || capabilities.wolfAnchored) StudioPalette.StatusSuccess else StudioPalette.AccentCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -283,6 +301,7 @@ fun MToolLiveSheet(
                         capabilities = capabilities,
                         evalJs = evalJs,
                         onRefreshCapabilities = onRefreshCapabilities,
+                        onOpenTab = { targetTab -> selectedTab = targetTab },
                         onTapQuickKey = { key ->
                             onTapQuickKey(key)
                             onDismiss()
@@ -292,7 +311,7 @@ fun MToolLiveSheet(
                     )
 
                     MToolSheetTab.VARIABLES -> LiveVariablesTab(
-                        isRpgMaker = capabilities.isRpgMaker,
+                        capabilities = capabilities,
                         variables = variables,
                         query = varQuery,
                         onQueryChange = { varQuery = it },
@@ -300,18 +319,83 @@ fun MToolLiveSheet(
                         onOnlyNamedChange = { varOnlyNamed = it },
                         onlyChanged = varOnlyChanged,
                         onOnlyChangedChange = { varOnlyChanged = it },
+                        showRamScanner = showRamScannerMode,
+                        onToggleRamScanner = { showRamScannerMode = it },
+                        ramSearchInput = ramSearchInput,
+                        onRamSearchInputChange = { ramSearchInput = it },
+                        ramResult = ramScanResult,
+                        onRamScan = { value ->
+                            val esc = MToolLiveCodec.escapeJsString(value)
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramScan ? window.__GMS_MOD__.ramScan('$esc') : null") { raw ->
+                                ramScanResult = MToolLiveCodec.parseRamScanResult(raw)
+                                statusBanner = "Tìm thấy ${ramScanResult.total} ô RAM có giá trị $value"
+                                onRefreshCapabilities()
+                            }
+                        },
+                        onRamNarrow = { value ->
+                            val esc = MToolLiveCodec.escapeJsString(value)
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramNarrow ? window.__GMS_MOD__.ramNarrow('$esc') : null") { raw ->
+                                ramScanResult = MToolLiveCodec.parseRamScanResult(raw)
+                                statusBanner = "Đã lọc còn ${ramScanResult.total} ô RAM khớp $value"
+                                onRefreshCapabilities()
+                            }
+                        },
+                        onRamReset = {
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramReset && window.__GMS_MOD__.ramReset()") {
+                                loadRamAll()
+                                statusBanner = "Đã xóa danh sách quét RAM tạm"
+                                onRefreshCapabilities()
+                            }
+                        },
+                        onRamWrite = { addr, newValue ->
+                            val esc = MToolLiveCodec.escapeJsString(newValue)
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramWrite && window.__GMS_MOD__.ramWrite($addr, '$esc')") {
+                                statusBanner = "Đã ghi RAM 0x${addr.toString(16).uppercase()} = $newValue"
+                                loadRamAll()
+                            }
+                        },
+                        onRamTogglePin = { entry ->
+                            if (entry.pinned) {
+                                evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramUnpin && window.__GMS_MOD__.ramUnpin(${entry.addr})") {
+                                    loadRamAll()
+                                    onRefreshCapabilities()
+                                }
+                            } else {
+                                val lbl = MToolLiveCodec.escapeJsString(entry.label)
+                                evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramPin && window.__GMS_MOD__.ramPin(${entry.addr}, '$lbl')") {
+                                    statusBanner = "Đã ghim ô RAM ${entry.label}"
+                                    loadRamAll()
+                                    onRefreshCapabilities()
+                                }
+                            }
+                        },
+                        onRamToggleFreeze = { entry ->
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.ramToggleFreeze && window.__GMS_MOD__.ramToggleFreeze(${entry.addr}, ${entry.value})") {
+                                statusBanner = if (entry.frozen) "Đã mở khóa RAM ${entry.label}" else "Đã khóa cứng RAM ${entry.label} = ${entry.value}"
+                                loadRamAll()
+                                onRefreshCapabilities()
+                            }
+                        },
+                        onReanchorWolf = {
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.reanchorWolf ? window.__GMS_MOD__.reanchorWolf() : false") {
+                                onRefreshCapabilities()
+                                loadVariables()
+                                statusBanner = "Đã quét lại bảng biến WOLF trong RAM!"
+                            }
+                        },
                         onCaptureSnapshot = {
                             evalJs("window.__GMS_MOD__ ? window.__GMS_MOD__.captureVarSnapshot() : 0") {
                                 statusBanner = "Đã chụp mốc biến! Hãy chơi vài giây rồi bật lọc 'Vừa đổi'."
                                 loadVariables()
                             }
                         },
-                        onRefresh = { loadVariables() },
+                        onRefresh = { if (showRamScannerMode) loadRamAll() else loadVariables() },
                         onSetVariable = { id, newValue ->
                             val escaped = MToolLiveCodec.escapeJsString(newValue)
                             evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setVariable($id, '$escaped')") {
-                                statusBanner = "Đã đặt Biến #$id = $newValue"
+                                statusBanner = "Đã đặt Biến #$id = $newValue (ăn ngay vào Save đang chơi!)"
                                 loadVariables()
+                                onRefreshCapabilities()
                             }
                         },
                         onToggleFreeze = { item ->
@@ -325,7 +409,7 @@ fun MToolLiveSheet(
                     )
 
                     MToolSheetTab.SWITCHES -> LiveSwitchesTab(
-                        isRpgMaker = capabilities.isRpgMaker,
+                        capabilities = capabilities,
                         switches = switches,
                         query = switchQuery,
                         onQueryChange = { switchQuery = it },
@@ -333,10 +417,17 @@ fun MToolLiveSheet(
                         onOnlyNamedChange = { switchOnlyNamed = it },
                         onlyOn = switchOnlyOn,
                         onOnlyOnChange = { switchOnlyOn = it },
+                        onReanchorWolf = {
+                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.reanchorWolf ? window.__GMS_MOD__.reanchorWolf() : false") {
+                                onRefreshCapabilities()
+                                loadSwitches()
+                                statusBanner = "Đã quét lại bảng công tắc WOLF trong RAM!"
+                            }
+                        },
                         onRefresh = { loadSwitches() },
                         onSetSwitch = { id, newVal ->
                             evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setSwitch($id, $newVal)") {
-                                statusBanner = "Công tắc #$id → ${if (newVal) "BẬT (ON)" else "TẮT (OFF)"}"
+                                statusBanner = "Công tắc #$id → ${if (newVal) "BẬT (1 / ON)" else "TẮT (0 / OFF)"}"
                                 loadSwitches()
                             }
                         },
@@ -404,6 +495,7 @@ private fun QuickCheatTab(
     capabilities: MToolCapabilities,
     evalJs: (String, (String?) -> Unit) -> Unit,
     onRefreshCapabilities: () -> Unit,
+    onOpenTab: (MToolSheetTab) -> Unit,
     onTapQuickKey: (GamepadKey) -> Unit,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit
@@ -425,23 +517,118 @@ private fun QuickCheatTab(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = StudioPalette.SurfaceCard,
-                border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.45f))
+                border = BorderStroke(
+                    1.dp,
+                    if (capabilities.wolfAnchored) StudioPalette.StatusSuccess.copy(alpha = 0.6f)
+                    else StudioPalette.AccentCyan.copy(alpha = 0.45f)
+                )
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (capabilities.wolfAnchored) {
+                                "WOLF WASM Live (Ăn trực tiếp vào Save!)"
+                            } else {
+                                "Chế độ Game WOLF / WASM RAM"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (capabilities.wolfAnchored) StudioPalette.StatusSuccess else StudioPalette.AccentCyan,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.reanchorWolf ? window.__GMS_MOD__.reanchorWolf() : false") {
+                                    onRefreshCapabilities()
+                                    onToast("Đã đồng bộ lại bộ nhớ RAM của game!")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Đồng bộ RAM", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     Text(
-                        text = "Chế độ Game WOLF / WASM",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = StudioPalette.AccentCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Game đang chạy bằng lõi WASM biên dịch sẵn nên không lộ biến JS trực tiếp như RPG Maker. Để chỉnh Tiền / Shop / Chỉ số cho game này, hãy chỉnh ở tab Event & Mod trước khi bấm Chạy. Ở đây bạn dùng phím tắt nhanh & chỉnh kiểu tay cầm ở tab Map & Pad nhé!",
+                        text = if (capabilities.wolfAnchored) {
+                            "Đã kết nối trực tiếp ${capabilities.varCount} biến và ${capabilities.switchCount} công tắc đang chạy trong RAM. Sửa ở đây có tác dụng ngay trên file Save hiện tại!"
+                        } else {
+                            "Hãy vào màn hình chơi game (hoặc nạp file Save) rồi bấm 'Đồng bộ RAM' để mở toàn bộ Biến & Công tắc, hoặc dùng Quét RAM tự do ở tab Biến."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioPalette.TextSecondary
                     )
+                }
+            }
+
+            if (capabilities.wolfAnchored) {
+                // Live Money editor directly in WOLF WASM RAM
+                Text(
+                    text = "Tiền trong Save hiện tại (RAM): ${capabilities.gold}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioPalette.StatusWarning,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = goldInput,
+                        onValueChange = { goldInput = it },
+                        label = { Text("Số tiền (Yên / Gold)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = {
+                        val amt = goldInput.toLongOrNull() ?: 0L
+                        evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setGold($amt)") {
+                            onToast("Đã đặt Tiền trong Save = $amt")
+                            onRefreshCapabilities()
+                        }
+                    }) {
+                        Text("Đặt")
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(10_000L to "+10k", 100_000L to "+100k", 999_999L to "999k").forEach { (delta, label) ->
+                        OutlinedButton(
+                            onClick = {
+                                val next = if (label == "999k") 999_999L else capabilities.gold + delta
+                                goldInput = next.toString()
+                                evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setGold($next)") {
+                                    onToast("Đã cập nhật Tiền trong Save = $next")
+                                    onRefreshCapabilities()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onOpenTab(MToolSheetTab.VARIABLES) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.AccentCyan)
+                    ) {
+                        Text("Sửa Biến (${capabilities.varCount})", color = StudioPalette.CanvasDeep, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Button(
+                        onClick = { onOpenTab(MToolSheetTab.SWITCHES) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.StatusSuccess)
+                    ) {
+                        Text("Bật/Tắt Công tắc", color = StudioPalette.CanvasDeep, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
             }
 
@@ -583,7 +770,7 @@ private fun QuickCheatTab(
 
 @Composable
 private fun LiveVariablesTab(
-    isRpgMaker: Boolean,
+    capabilities: MToolCapabilities,
     variables: List<LiveVariableItem>,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -591,17 +778,95 @@ private fun LiveVariablesTab(
     onOnlyNamedChange: (Boolean) -> Unit,
     onlyChanged: Boolean,
     onOnlyChangedChange: (Boolean) -> Unit,
+    showRamScanner: Boolean,
+    onToggleRamScanner: (Boolean) -> Unit,
+    ramSearchInput: String,
+    onRamSearchInputChange: (String) -> Unit,
+    ramResult: RamScanResult,
+    onRamScan: (String) -> Unit,
+    onRamNarrow: (String) -> Unit,
+    onRamReset: () -> Unit,
+    onRamWrite: (Long, String) -> Unit,
+    onRamTogglePin: (LiveRamEntry) -> Unit,
+    onRamToggleFreeze: (LiveRamEntry) -> Unit,
+    onReanchorWolf: () -> Unit,
     onCaptureSnapshot: () -> Unit,
     onRefresh: () -> Unit,
     onSetVariable: (id: Int, value: String) -> Unit,
     onToggleFreeze: (LiveVariableItem) -> Unit
 ) {
-    if (!isRpgMaker) {
+    val canEditVars = capabilities.isRpgMaker || capabilities.supportsLiveVars
+    if (!canEditVars && !capabilities.supportsRamScan) {
         NonRpgMakerNotice("Chỉnh Biến (Variables) trực tiếp trong RAM")
         return
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!capabilities.isRpgMaker && capabilities.supportsRamScan) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !showRamScanner,
+                    onClick = { onToggleRamScanner(false) },
+                    label = { Text("Biến WOLF (${capabilities.varCount})", maxLines = 1) },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = showRamScanner,
+                    onClick = { onToggleRamScanner(true) },
+                    label = { Text("Quét RAM tự do (${ramResult.total})", maxLines = 1) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (!capabilities.isRpgMaker && showRamScanner) {
+            WasmRamScannerSection(
+                searchInput = ramSearchInput,
+                onSearchInputChange = onRamSearchInputChange,
+                result = ramResult,
+                onScan = onRamScan,
+                onNarrow = onRamNarrow,
+                onReset = onRamReset,
+                onRefresh = onRefresh,
+                onWrite = onRamWrite,
+                onTogglePin = onRamTogglePin,
+                onToggleFreeze = onRamToggleFreeze
+            )
+            return
+        }
+
+        if (!canEditVars) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StudioPalette.SurfaceCard,
+                border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.5f))
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Chưa khóa được bảng biến WOLF trong RAM",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioPalette.AccentCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Hãy bấm vào màn hình chơi game (hoặc mở Save) trước, sau đó bấm nút bên dưới để đọc toàn bộ danh sách biến. Bạn cũng có thể chuyển sang tab 'Quét RAM tự do' ở trên.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioPalette.TextSecondary
+                    )
+                    Button(onClick = onReanchorWolf) {
+                        Text("Kết nối bảng biến WOLF ngay")
+                    }
+                }
+            }
+            return
+        }
+
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
@@ -667,6 +932,147 @@ private fun LiveVariablesTab(
                         onApply = { onSetVariable(item.id, it) },
                         onToggleFreeze = { onToggleFreeze(item) }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WasmRamScannerSection(
+    searchInput: String,
+    onSearchInputChange: (String) -> Unit,
+    result: RamScanResult,
+    onScan: (String) -> Unit,
+    onNarrow: (String) -> Unit,
+    onReset: () -> Unit,
+    onRefresh: () -> Unit,
+    onWrite: (Long, String) -> Unit,
+    onTogglePin: (LiveRamEntry) -> Unit,
+    onToggleFreeze: (LiveRamEntry) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Tìm & sửa mọi chỉ số khác (Năng lượng, Thể lực, CDB...): nhập số hiện tại → Tìm mới → đổi số trong game → Lọc lại → Ghi / Khóa cứng.",
+            style = MaterialTheme.typography.bodySmall,
+            color = StudioPalette.TextSecondary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = searchInput,
+                onValueChange = onSearchInputChange,
+                placeholder = { Text("Ví dụ: 86 hoặc 70") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = { if (searchInput.isNotBlank()) onScan(searchInput) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("Tìm mới") }
+            OutlinedButton(
+                onClick = { if (searchInput.isNotBlank()) onNarrow(searchInput) },
+                enabled = result.total > 0,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("Lọc lại") }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Kết quả: ${result.total} ô RAM",
+                style = MaterialTheme.typography.labelMedium,
+                color = StudioPalette.AccentCyan,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Làm mới", modifier = Modifier.size(15.dp))
+            }
+            OutlinedButton(onClick = onReset, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                Text("Đặt lại", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (result.entries.isEmpty()) {
+            Text(
+                text = "Chưa có địa chỉ RAM nào. Nhập giá trị số đang hiển thị trong game rồi bấm 'Tìm mới'.",
+                style = MaterialTheme.typography.bodySmall,
+                color = StudioPalette.TextMuted,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(result.entries, key = { it.addr }) { entry ->
+                    var draft by remember(entry.addr, entry.value) { mutableStateOf(entry.value.toString()) }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioPalette.SurfaceCard,
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                entry.frozen -> StudioPalette.StatusWarning
+                                entry.pinned -> StudioPalette.AccentCyan
+                                else -> StudioPalette.BorderSubtle
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${entry.label} = ${entry.value}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = StudioPalette.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = { onTogglePin(entry) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(if (entry.pinned) "Bỏ ghim" else "Ghim", style = MaterialTheme.typography.labelSmall)
+                                }
+                                IconButton(onClick = { onToggleFreeze(entry) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = if (entry.frozen) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                        contentDescription = "Khóa RAM",
+                                        tint = if (entry.frozen) StudioPalette.StatusWarning else StudioPalette.TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = draft,
+                                    onValueChange = { draft = it },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = { onWrite(entry.addr, draft) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text("Ghi") }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -766,7 +1172,7 @@ private fun LiveVariableCard(
 
 @Composable
 private fun LiveSwitchesTab(
-    isRpgMaker: Boolean,
+    capabilities: MToolCapabilities,
     switches: List<LiveSwitchItem>,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -774,16 +1180,53 @@ private fun LiveSwitchesTab(
     onOnlyNamedChange: (Boolean) -> Unit,
     onlyOn: Boolean,
     onOnlyOnChange: (Boolean) -> Unit,
+    onReanchorWolf: () -> Unit,
     onRefresh: () -> Unit,
     onSetSwitch: (id: Int, value: Boolean) -> Unit,
     onToggleFreeze: (LiveSwitchItem) -> Unit
 ) {
-    if (!isRpgMaker) {
+    val canEditSwitches = capabilities.isRpgMaker || capabilities.supportsLiveVars
+    if (!canEditSwitches) {
+        if (capabilities.supportsRamScan) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StudioPalette.SurfaceCard,
+                border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.5f))
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Kết nối Công tắc WOLF (0/1) trong RAM",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioPalette.AccentCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Hãy vào màn hình chơi game hoặc mở Save trước, sau đó bấm nút bên dưới để đọc toàn bộ cờ/công tắc đang chạy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioPalette.TextSecondary
+                    )
+                    Button(onClick = onReanchorWolf) {
+                        Text("Đồng bộ Công tắc WOLF ngay")
+                    }
+                }
+            }
+            return
+        }
         NonRpgMakerNotice("Bật / Tắt Công tắc (Switches) trực tiếp trong RAM")
         return
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!capabilities.isRpgMaker && capabilities.wolfAnchored) {
+            Text(
+                text = "Công tắc WOLF (giá trị 0/1 trong RAM) — bật/tắt ngay trên Save đang chơi.",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioPalette.AccentCyan
+            )
+        }
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
