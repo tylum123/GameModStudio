@@ -115,7 +115,9 @@ class ShizukuSaveBridge(private val context: Context) {
 
     /**
      * Safely writes modified save bytes back to `savePath`, creating an immutable first-time
-     * backup in `filesDir/save_backups/` so the user can always restore the original save.
+     * backup in `filesDir/save_backups/` AND mirroring into Save Vault (`save_vault/<pkg>/` +
+     * `Download/GameModStudio_Saves/<pkg>/`) so the user never loses their original save even
+     * if they forget to tap Backup manually.
      */
     fun writeSaveBytesWithBackup(savePath: String, originalBytes: ByteArray, newBytes: ByteArray): Result<File> = runCatching {
         validateAndroidDataPath(savePath)
@@ -123,6 +125,10 @@ class ShizukuSaveBridge(private val context: Context) {
         backupFile.parentFile?.mkdirs()
         if (!backupFile.exists() && originalBytes.isNotEmpty()) {
             backupFile.writeBytes(originalBytes)
+        }
+        // Auto-mirror original bytes into Save Vault on first edit
+        if (originalBytes.isNotEmpty()) {
+            autoMirrorAndroidSaveToVault(savePath, originalBytes)
         }
 
         val direct = File(savePath)
@@ -144,6 +150,77 @@ class ShizukuSaveBridge(private val context: Context) {
         val exitCode = process.waitFor()
         check(exitCode == 0) { "Ghi file save qua Shizuku thất bại (exit=$exitCode)." }
         backupFile
+    }
+
+    /**
+     * Saves an automatic immutable backup copy for manual SAF-picked save files before overwriting.
+     */
+    fun backupSafOriginalBytes(label: String, originalBytes: ByteArray): File? {
+        if (originalBytes.isEmpty()) return null
+        val safeName = label.replace(Regex("""[^A-Za-z0-9._-]"""), "_").takeLast(80).ifBlank { "save.dat" }
+        val internal = File(backupsRoot, "saf_${safeName}_${originalBytes.size}.orig.bak")
+        internal.parentFile?.mkdirs()
+        if (!internal.exists()) {
+            internal.writeBytes(originalBytes)
+        }
+        runCatching {
+            val pubDir = File(publicMirrorRoot, "_SAF_Backups").apply { mkdirs() }
+            val pubFile = File(pubDir, internal.name)
+            if (pubDir.canWrite() && !pubFile.exists()) {
+                pubFile.writeBytes(originalBytes)
+            }
+        }
+        return internal
+    }
+
+    /**
+     * Discovers local Save files inside an imported PC/WOLF/RPG Maker workspace (`Save/`, `save/`, `www/save/`).
+     */
+    fun discoverWorkspaceSaves(workspaceDir: File, projectLabel: String): List<DiscoveredSaveFile> {
+        if (!workspaceDir.isDirectory) return emptyList()
+        val candidateDirs = listOf(
+            File(workspaceDir, "Save"),
+            File(workspaceDir, "save"),
+            File(workspaceDir, "www/save"),
+            File(workspaceDir, "game/saves")
+        ).filter { it.isDirectory }
+        val results = mutableListOf<DiscoveredSaveFile>()
+        for (dir in candidateDirs) {
+            dir.walkTopDown().maxDepth(2).filter { it.isFile }.forEach { f ->
+                val ext = f.extension.lowercase()
+                if (ext in saveExtensions && f.length() in 2L..(16L * 1024L * 1024L)) {
+                    results += DiscoveredSaveFile(
+                        packageName = "Dự án: $projectLabel",
+                        displayName = "${dir.name}/${f.name}",
+                        absolutePath = f.absolutePath,
+                        sizeBytes = f.length(),
+                        hasBackup = hasBackupFor(f.absolutePath)
+                    )
+                }
+            }
+        }
+        return results.sortedBy { it.displayName }
+    }
+
+    private fun autoMirrorAndroidSaveToVault(savePath: String, originalBytes: ByteArray) {
+        runCatching {
+            val norm = savePath.replace('\\', '/')
+            if (!norm.contains("/Android/data/") || !norm.contains("/files/")) return
+            val pkg = norm.substringAfter("/Android/data/").substringBefore("/")
+            val relUnderFiles = norm.substringAfter("/files/").trimStart('/')
+            if (!safePackageRegex.matches(pkg) || relUnderFiles.isBlank() || relUnderFiles.contains("..")) return
+            val vaultDest = File(File(vaultRoot, pkg), relUnderFiles)
+            if (!vaultDest.exists()) {
+                vaultDest.parentFile?.mkdirs()
+                vaultDest.writeBytes(originalBytes)
+            }
+            val pubDir = File(publicMirrorRoot, pkg).apply { mkdirs() }
+            val pubDest = File(pubDir, relUnderFiles)
+            if (pubDir.canWrite() && !pubDest.exists()) {
+                pubDest.parentFile?.mkdirs()
+                pubDest.writeBytes(originalBytes)
+            }
+        }
     }
 
     fun restoreOriginalBackup(savePath: String): Result<Unit> = runCatching {
@@ -337,8 +414,13 @@ class ShizukuSaveBridge(private val context: Context) {
 
     private fun validateAndroidDataPath(path: String) {
         val norm = path.replace('\\', '/')
-        require(norm.contains("/Android/data/") && !norm.contains("..")) {
-            "Chỉ cho phép thao tác file save hợp lệ trong thư mục Android/data."
+        val workspacesRoot = File(context.filesDir, "workspaces").canonicalPath.replace('\\', '/')
+        val isAndroidData = norm.contains("/Android/data/")
+        val isWorkspace = runCatching {
+            File(path).canonicalPath.replace('\\', '/').startsWith("$workspacesRoot/")
+        }.getOrDefault(false)
+        require((isAndroidData || isWorkspace) && !norm.contains("..")) {
+            "Chỉ cho phép thao tác file save hợp lệ trong thư mục Android/data hoặc dự án đang mở."
         }
     }
 

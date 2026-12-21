@@ -777,9 +777,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openSaveHub(packageFilter: String? = null) {
         val status = repository.shizukuBridge.getStatus()
+        val activeProjId = _uiState.value.activeProjectId
         _uiState.update { it.copy(showSaveHubSheet = true, shizukuStatus = status, isScanningSaves = true) }
         viewModelScope.launch {
-            val found = repository.discoverAndroidDataSaves(packageFilter)
+            val found = repository.discoverAndroidDataSaves(packageFilter, activeProjId)
             val vaults = repository.shizukuBridge.listVaultBackups()
             _uiState.update {
                 it.copy(
@@ -912,8 +913,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     switches = updatedSwitches,
                     variables = updatedVariables
                 ).onSuccess {
-                    _uiState.update { it.copy(saveEditorState = null) }
-                    _messages.tryEmit("Đã ghi file Save qua Shizuku/Android/data và tự tạo bản sao lưu gốc (.bak)!")
+                    _uiState.update {
+                        it.copy(
+                            saveEditorState = null,
+                            vaultBackups = repository.shizukuBridge.listVaultBackups()
+                        )
+                    }
+                    _messages.tryEmit("Đã ghi file Save và tự động sao lưu bản gốc vào Save Vault (.bak)!")
                 }.onFailure { err ->
                     _messages.tryEmit("Lỗi ghi file Save: ${err.message}")
                 }
@@ -921,6 +927,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val uri = editorState.sourceUri ?: return@launch
                 repository.writeEditedSaveToUri(
                     uri = uri,
+                    originalBytes = editorState.originalBytes,
                     decoded = editorState.decoded,
                     tempSqliteFile = editorState.tempSqliteFile,
                     updatedFields = updatedFields,
@@ -929,7 +936,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     variables = updatedVariables
                 ).onSuccess {
                     _uiState.update { it.copy(saveEditorState = null) }
-                    _messages.tryEmit("Đã lưu file Save (${editorState.decoded.format.label}) thành công!")
+                    _messages.tryEmit("Đã lưu file Save (${editorState.decoded.format.label}) & tự sao lưu bản gốc an toàn!")
                 }.onFailure { err ->
                     _messages.tryEmit("Lỗi ghi file Save: ${err.message}")
                 }

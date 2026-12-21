@@ -60,6 +60,9 @@ import com.gamemodstudio.core.model.EventCommandType
 import com.gamemodstudio.core.model.EventNode
 import com.gamemodstudio.core.model.GameEngine
 import com.gamemodstudio.core.model.GameValueRecord
+import com.gamemodstudio.core.model.ModSafeRangeAdvisor
+import com.gamemodstudio.core.model.RangeAssessment
+import com.gamemodstudio.core.model.RangeStatus
 import com.gamemodstudio.core.model.ValueDataType
 import com.gamemodstudio.core.ui.components.StatusPill
 import com.gamemodstudio.core.ui.components.StudioCard
@@ -799,6 +802,26 @@ private fun QuickModItemCard(
                 }
             }
         } else {
+            val rangeAssessment = remember(record.id, inputText, record.originalValue, record.dataType) {
+                ModSafeRangeAdvisor.evaluateInput(
+                    input = inputText,
+                    name = record.displayName,
+                    pathKey = record.pathKey,
+                    category = record.category,
+                    dataType = record.dataType,
+                    originalValue = record.originalValue
+                )
+            }
+            val fieldBorderColor = when (rangeAssessment.status) {
+                RangeStatus.DANGER, RangeStatus.INVALID -> StudioPalette.StatusDanger
+                RangeStatus.CAUTION -> StudioPalette.StatusWarning
+                RangeStatus.SAFE -> if (isModded) StudioPalette.StatusSuccess else StudioPalette.BorderStrong
+            }
+            Text(
+                text = "An toàn: ${rangeAssessment.range.safeRangeLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioPalette.AccentCyan
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -816,34 +839,33 @@ private fun QuickModItemCard(
                     shape = RoundedCornerShape(12.dp),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = StudioPalette.StatusWarning,
-                        unfocusedBorderColor = if (isModded) StudioPalette.StatusWarning else StudioPalette.BorderStrong,
+                        focusedBorderColor = fieldBorderColor,
+                        unfocusedBorderColor = fieldBorderColor,
                         focusedTextColor = StudioPalette.TextPrimary,
                         unfocusedTextColor = StudioPalette.TextPrimary
                     )
                 )
                 QuickPresetChip("+1k", StudioPalette.StatusSuccess) {
-                    val curInt = currentVal.toLongOrNull()
-                    val curDbl = currentVal.toDoubleOrNull()
-                    val next = when {
-                        curInt != null -> (curInt + 1000L).coerceIn(0L, 999_999L).toString()
-                        curDbl != null -> String.format("%.2f", (curDbl + 1000.0).coerceIn(0.0, 999_999.0)).trimEnd('0').trimEnd('.')
-                        else -> return@QuickPresetChip
-                    }
+                    val next = ModSafeRangeAdvisor.clampStepDelta(currentVal, 1_000.0, rangeAssessment.range)
+                        ?: return@QuickPresetChip
                     inputText = next
                     onValueChange(next)
                 }
                 QuickPresetChip("x5", StudioPalette.StatusWarning) {
-                    val curInt = currentVal.toLongOrNull()
-                    val curDbl = currentVal.toDoubleOrNull()
-                    val next = when {
-                        curInt != null -> (curInt * 5L).coerceIn(1L, 999_999L).toString()
-                        curDbl != null -> String.format("%.2f", (curDbl * 5.0).coerceIn(0.01, 999_999.0)).trimEnd('0').trimEnd('.')
-                        else -> return@QuickPresetChip
-                    }
+                    val next = ModSafeRangeAdvisor.clampMultiply(currentVal, 5.0, rangeAssessment.range)
+                        ?: return@QuickPresetChip
                     inputText = next
                     onValueChange(next)
                 }
+            }
+            if (rangeAssessment.status != RangeStatus.SAFE) {
+                SafeRangeWarningBanner(
+                    assessment = rangeAssessment,
+                    onClampToSafe = { safeVal ->
+                        inputText = safeVal
+                        onValueChange(safeVal)
+                    }
+                )
             }
             if (isModded) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1353,6 +1375,26 @@ private fun ValueModRecordCard(
                 }
             }
         } else {
+            val rangeAssessment = remember(record.id, numericInput, record.originalValue, record.dataType) {
+                ModSafeRangeAdvisor.evaluateInput(
+                    input = numericInput,
+                    name = record.displayName,
+                    pathKey = record.pathKey,
+                    category = record.category,
+                    dataType = record.dataType,
+                    originalValue = record.originalValue
+                )
+            }
+            val fieldBorderColor = when (rangeAssessment.status) {
+                RangeStatus.DANGER, RangeStatus.INVALID -> StudioPalette.StatusDanger
+                RangeStatus.CAUTION -> StudioPalette.StatusWarning
+                RangeStatus.SAFE -> if (isModded) StudioPalette.StatusSuccess else StudioPalette.BorderStrong
+            }
+            Text(
+                text = "An toàn: ${rangeAssessment.range.safeRangeLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioPalette.AccentCyan
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1383,11 +1425,20 @@ private fun ValueModRecordCard(
                     shape = RoundedCornerShape(12.dp),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = StudioPalette.StatusWarning,
-                        unfocusedBorderColor = if (isModded) StudioPalette.StatusWarning else StudioPalette.BorderStrong,
+                        focusedBorderColor = fieldBorderColor,
+                        unfocusedBorderColor = fieldBorderColor,
                         focusedTextColor = StudioPalette.TextPrimary,
                         unfocusedTextColor = StudioPalette.TextPrimary
                     )
+                )
+            }
+            if (rangeAssessment.status != RangeStatus.SAFE) {
+                SafeRangeWarningBanner(
+                    assessment = rangeAssessment,
+                    onClampToSafe = { safeVal ->
+                        numericInput = safeVal
+                        onValueChange(safeVal)
+                    }
                 )
             }
             if (isModded) {
@@ -1408,6 +1459,53 @@ private fun ValueModRecordCard(
                         Spacer(Modifier.width(4.dp))
                         Text("Hoàn tác về ${record.originalValue}", style = MaterialTheme.typography.labelSmall, color = StudioPalette.TextSecondary)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafeRangeWarningBanner(
+    assessment: RangeAssessment,
+    onClampToSafe: (String) -> Unit
+) {
+    val isDanger = assessment.status == RangeStatus.DANGER || assessment.status == RangeStatus.INVALID
+    val accent = if (isDanger) StudioPalette.StatusDanger else StudioPalette.StatusWarning
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = assessment.message,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                modifier = Modifier.weight(1f)
+            )
+            val clamped = assessment.clampedSafeValue
+            if (!clamped.isNullOrBlank()) {
+                Surface(
+                    onClick = { onClampToSafe(clamped) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = "Kẹp về $clamped",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioPalette.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
             }
         }

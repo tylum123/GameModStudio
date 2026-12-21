@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -81,6 +82,9 @@ import com.gamemodstudio.app.data.ImportProgress
 import com.gamemodstudio.app.ui.ProjectsDashboardScreen
 import com.gamemodstudio.core.model.GameEngine
 import com.gamemodstudio.core.model.GlossaryTerm
+import com.gamemodstudio.core.model.ModSafeRangeAdvisor
+import com.gamemodstudio.core.model.RangeAssessment
+import com.gamemodstudio.core.model.RangeStatus
 import com.gamemodstudio.core.model.ValueDataType
 import com.gamemodstudio.core.ui.theme.GameModStudioTheme
 import com.gamemodstudio.core.ui.theme.StudioPalette
@@ -1131,19 +1135,64 @@ private fun SaveEditorBottomSheet(
                 color = StudioPalette.TextPrimary
             )
             Text(
-                text = "${decoded.format.label} • ${decoded.fields.size} biến đọc được (Unity / Godot / RPG Maker)",
+                text = "${decoded.format.label} • ${decoded.fields.size} biến đọc được • Tự sao lưu bản gốc vào Save Vault",
                 style = MaterialTheme.typography.labelSmall,
                 color = StudioPalette.AccentCyan
             )
 
+            if (decoded.hasIntegrityChecksum && !decoded.safetyWarning.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioPalette.StatusWarning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, StudioPalette.StatusWarning.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = decoded.safetyWarning!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioPalette.StatusWarning,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             if (rpg != null) {
+                val goldAssessment = remember(goldText, rpg.gold) {
+                    ModSafeRangeAdvisor.evaluateInput(
+                        input = goldText,
+                        name = "gold",
+                        dataType = ValueDataType.INT,
+                        originalValue = rpg.gold.toString()
+                    )
+                }
+                val goldBorder = when (goldAssessment.status) {
+                    RangeStatus.DANGER, RangeStatus.INVALID -> StudioPalette.StatusDanger
+                    RangeStatus.CAUTION -> StudioPalette.StatusWarning
+                    RangeStatus.SAFE -> StudioPalette.BorderStrong
+                }
+                Text(
+                    text = "Gold gốc: ${rpg.gold} • An toàn: ${goldAssessment.range.safeRangeLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioPalette.AccentCyan
+                )
                 OutlinedTextField(
                     value = goldText,
                     onValueChange = { goldText = it },
                     label = { Text("Gold (RPG Maker)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = goldBorder,
+                        unfocusedBorderColor = goldBorder,
+                        focusedTextColor = StudioPalette.TextPrimary,
+                        unfocusedTextColor = StudioPalette.TextPrimary
+                    )
                 )
+                if (goldAssessment.status != RangeStatus.SAFE) {
+                    SaveSafeRangeWarningBanner(
+                        assessment = goldAssessment,
+                        onClamp = { goldText = it }
+                    )
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = varIdText,
@@ -1236,6 +1285,25 @@ private fun SaveEditorBottomSheet(
                                         )
                                     }
                                 } else {
+                                    val assessment = remember(field.key, curVal, field.currentValue, field.dataType) {
+                                        ModSafeRangeAdvisor.evaluateInput(
+                                            input = curVal,
+                                            name = field.displayLabel,
+                                            pathKey = field.key,
+                                            dataType = field.dataType,
+                                            originalValue = field.currentValue
+                                        )
+                                    }
+                                    val borderCol = when (assessment.status) {
+                                        RangeStatus.DANGER, RangeStatus.INVALID -> StudioPalette.StatusDanger
+                                        RangeStatus.CAUTION -> StudioPalette.StatusWarning
+                                        RangeStatus.SAFE -> if (curVal != field.currentValue) StudioPalette.StatusSuccess else StudioPalette.BorderStrong
+                                    }
+                                    Text(
+                                        text = "Gốc: ${field.currentValue} • An toàn: ${assessment.range.safeRangeLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioPalette.AccentCyan
+                                    )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1245,18 +1313,29 @@ private fun SaveEditorBottomSheet(
                                             value = curVal,
                                             onValueChange = { nv -> editedMap = editedMap + (field.key to nv) },
                                             singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = borderCol,
+                                                unfocusedBorderColor = borderCol,
+                                                focusedTextColor = StudioPalette.TextPrimary,
+                                                unfocusedTextColor = StudioPalette.TextPrimary
+                                            )
                                         )
                                         OutlinedButton(
                                             onClick = {
-                                                val nv = curVal.toLongOrNull()?.let { (it + 10_000).toString() }
-                                                    ?: curVal.toDoubleOrNull()?.let { (it + 10_000.0).toString() }
+                                                val nv = ModSafeRangeAdvisor.clampStepDelta(curVal, 10_000.0, assessment.range)
                                                     ?: return@OutlinedButton
                                                 editedMap = editedMap + (field.key to nv)
                                             }
                                         ) {
                                             Text("+10k")
                                         }
+                                    }
+                                    if (assessment.status != RangeStatus.SAFE) {
+                                        SaveSafeRangeWarningBanner(
+                                            assessment = assessment,
+                                            onClamp = { safeVal -> editedMap = editedMap + (field.key to safeVal) }
+                                        )
                                     }
                                 }
                             }
@@ -1284,6 +1363,52 @@ private fun SaveEditorBottomSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Ghi File Save")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveSafeRangeWarningBanner(
+    assessment: RangeAssessment,
+    onClamp: (String) -> Unit
+) {
+    val isDanger = assessment.status == RangeStatus.DANGER || assessment.status == RangeStatus.INVALID
+    val accent = if (isDanger) StudioPalette.StatusDanger else StudioPalette.StatusWarning
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = assessment.message,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                modifier = Modifier.weight(1f)
+            )
+            val clamped = assessment.clampedSafeValue
+            if (!clamped.isNullOrBlank()) {
+                Surface(
+                    onClick = { onClamp(clamped) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = "Kẹp về $clamped",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioPalette.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
             }
         }
@@ -1422,7 +1547,10 @@ private fun SaveHubBottomSheet(
 ) {
     var filterPkg by remember { mutableStateOf("") }
     val discoveredPackages = remember(discoveredSaves) {
-        discoveredSaves.map { it.packageName }.distinct()
+        discoveredSaves
+            .map { it.packageName }
+            .filter { !it.startsWith("Dự án:") && it.contains('.') }
+            .distinct()
     }
 
     ModalBottomSheet(

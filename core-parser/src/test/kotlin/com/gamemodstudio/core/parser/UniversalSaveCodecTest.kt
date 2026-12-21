@@ -142,4 +142,59 @@ class UniversalSaveCodecTest {
         assertTrue("Re-encoded Base64 GZip should start with H4sI", b64GzFile.readText().startsWith("H4sI"))
         assertEquals("77777", UniversalSaveCodec.decodeFile(b64GzFile).fields.first { it.displayLabel == "gold" }.currentValue)
     }
+
+    @Test
+    fun detectsChecksumAndHashIntegrityFieldsInJsonAndXmlSaves() {
+        val jsonSave = tempFolder.newFile("signed_save.json")
+        jsonSave.writeText("""{"gold":500,"hp":100,"checksum":"a9f4c21e88","saveHash":"deadbeef"}""")
+        val decodedJson = UniversalSaveCodec.decodeFile(jsonSave)
+        assertTrue(decodedJson.hasIntegrityChecksum)
+        assertTrue(decodedJson.integrityFields.any { it.contains("checksum", ignoreCase = true) })
+        assertTrue(!decodedJson.safetyWarning.isNullOrBlank())
+
+        val xmlSave = tempFolder.newFile("signed_prefs.xml")
+        xmlSave.writeText(
+            """
+            <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+            <map>
+                <int name="Gold" value="500" />
+                <string name="data_hmac">9f86d081884c7d659a2feaa0c55ad015</string>
+            </map>
+            """.trimIndent()
+        )
+        val decodedXml = UniversalSaveCodec.decodeFile(xmlSave)
+        assertTrue(decodedXml.hasIntegrityChecksum)
+        assertTrue(decodedXml.integrityFields.any { it.contains("hmac", ignoreCase = true) })
+    }
+
+    @Test
+    fun rejectsEncryptedOrBinarySavesWithClearVietnameseDiagnostic() {
+        // Real WOLF RPG binary/obfuscated .sav header bytes
+        val wolfSav = tempFolder.newFile("SaveData01.sav")
+        wolfSav.writeBytes(
+            byteArrayOf(
+                0xB0.toByte(), 0x2C, 0x39, 0x90.toByte(), 0x4B, 0x09, 0x00, 0x6D,
+                0x00, 0x78, 0x16, 0x2A, 0x70, 0x5B, 0x5D, 0x61,
+                0x7E, 0x05, 0x03, 0x14, 0x19, 0x36, 0x07, 0x8E.toByte()
+            )
+        )
+        val wolfErr = runCatching { UniversalSaveCodec.decodeFile(wolfSav) }.exceptionOrNull()
+        assertTrue("Expected clear error for WOLF binary .sav", wolfErr != null)
+        assertTrue(
+            "Error message should mention binary/encrypted save in Vietnamese: ${wolfErr?.message}",
+            wolfErr?.message?.contains("mã hóa", ignoreCase = true) == true ||
+                wolfErr?.message?.contains("nhị phân", ignoreCase = true) == true
+        )
+
+        // Ren'Py Python pickle protocol 4 header (0x80 0x04 0x95)
+        val renpySav = tempFolder.newFile("1-1-LT1.save")
+        renpySav.writeBytes(byteArrayOf(0x80.toByte(), 0x04, 0x95.toByte(), 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7D, 0x94.toByte()))
+        val renpyErr = runCatching { UniversalSaveCodec.decodeFile(renpySav) }.exceptionOrNull()
+        assertTrue("Expected clear error for Ren'Py pickle save", renpyErr != null)
+        assertTrue(
+            "Error should mention Ren'Py or nhị phân: ${renpyErr?.message}",
+            renpyErr?.message?.contains("Ren'Py", ignoreCase = true) == true ||
+                renpyErr?.message?.contains("nhị phân", ignoreCase = true) == true
+        )
+    }
 }

@@ -877,9 +877,23 @@ class GameModRepository(
             }
         }
 
-    suspend fun discoverAndroidDataSaves(packageFilter: String? = null): List<ShizukuSaveBridge.DiscoveredSaveFile> =
+    suspend fun discoverAndroidDataSaves(
+        packageFilter: String? = null,
+        activeProjectId: String? = null
+    ): List<ShizukuSaveBridge.DiscoveredSaveFile> =
         withContext(Dispatchers.IO) {
-            shizukuBridge.discoverAndroidDataSaves(packageFilter)
+            val androidSaves = shizukuBridge.discoverAndroidDataSaves(packageFilter)
+            val workspaceSaves = if (activeProjectId != null && packageFilter.isNullOrBlank()) {
+                val proj = database.projectDao().getProjectById(activeProjectId)
+                if (proj != null) {
+                    shizukuBridge.discoverWorkspaceSaves(File(proj.internalWorkspacePath), proj.name)
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            workspaceSaves + androidSaves
         }
 
     suspend fun restoreAndroidDataSaveBackup(savePath: String): Result<Unit> =
@@ -889,6 +903,7 @@ class GameModRepository(
 
     suspend fun writeEditedSaveToUri(
         uri: Uri,
+        originalBytes: ByteArray,
         decoded: UniversalSaveCodec.DecodedUniversalSave,
         tempSqliteFile: File?,
         updatedFields: Map<String, String>,
@@ -897,6 +912,7 @@ class GameModRepository(
         variables: Map<Int, String>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            shizukuBridge.backupSafOriginalBytes(uri.lastPathSegment ?: "saf_save", originalBytes)
             val encoded = encodeSavePayload(decoded, tempSqliteFile, updatedFields, newGold, switches, variables)
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 out.write(encoded)

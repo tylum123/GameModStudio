@@ -60,13 +60,21 @@ object UniversalSaveCodec {
         val format: UniversalFormat,
         val rawText: String,
         val fields: List<SaveField>,
-        val rpgSave: RpgMakerSaveCodec.DecodedSave? = null
+        val rpgSave: RpgMakerSaveCodec.DecodedSave? = null,
+        val hasIntegrityChecksum: Boolean = false,
+        val integrityFields: List<String> = emptyList(),
+        val safetyWarning: String? = null
     )
 
     private val priorityHints = listOf(
         "money", "gold", "coin", "cash", "yen", "okane", "shojikin", "point", "pt",
         "credit", "wallet", "gem", "diamond", "price", "reward", "hp", "mp", "atk",
         "exp", "level", "affection", "love", "pleasure", "gauge", "stamina", "unlock", "day"
+    )
+
+    private val integrityKeyTokens = listOf(
+        "checksum", "crc32", "crc", "md5", "sha1", "sha256", "sha512",
+        "hmac", "signature", "digest", "integrity", "tamper", "savehash", "datahash", "filehash", "hash"
     )
 
     private val xmlIntRegex = Regex("""<int\s+name="([^"]+)"\s+value="(-?\d+)"\s*/>""")
@@ -84,7 +92,7 @@ object UniversalSaveCodec {
 
         // 1. Unity PlayerPrefs XML (<map>...)
         if (trimmed.startsWith("<") && trimmed.contains("<map")) {
-            return decodePlayerPrefsXml(utf8Text)
+            return attachIntegrityInfo(decodePlayerPrefsXml(utf8Text))
         }
 
         // 2. RPG Maker MV/MZ explicit extensions or RPG Maker JSON structure
@@ -95,11 +103,13 @@ object UniversalSaveCodec {
                 RpgMakerSaveCodec.SaveFormat.MZ_ZLIB -> UniversalFormat.RPG_MAKER_MZ
                 RpgMakerSaveCodec.SaveFormat.PLAIN_JSON -> UniversalFormat.UNITY_OR_GENERIC_JSON
             }
-            return DecodedUniversalSave(
-                format = fmt,
-                rawText = rpg.jsonText,
-                fields = extractJsonFields(rpg.jsonText),
-                rpgSave = rpg
+            return attachIntegrityInfo(
+                DecodedUniversalSave(
+                    format = fmt,
+                    rawText = rpg.jsonText,
+                    fields = extractJsonFields(rpg.jsonText),
+                    rpgSave = rpg
+                )
             )
         }
 
@@ -114,71 +124,92 @@ object UniversalSaveCodec {
                     RpgMakerSaveCodec.decodeFile(saveFile)
                 } else null
             }.getOrNull()
-            return DecodedUniversalSave(
-                format = UniversalFormat.UNITY_OR_GENERIC_JSON,
-                rawText = trimmed,
-                fields = extractJsonFields(trimmed),
-                rpgSave = rpgIfMatching
+            return attachIntegrityInfo(
+                DecodedUniversalSave(
+                    format = UniversalFormat.UNITY_OR_GENERIC_JSON,
+                    rawText = trimmed,
+                    fields = extractJsonFields(trimmed),
+                    rpgSave = rpgIfMatching
+                )
             )
         }
 
         // 4. Binary GZip-compressed JSON (0x1F 0x8B)
         val gzipJson = tryDecodeGzipJson(rawBytes)
         if (gzipJson != null) {
-            return DecodedUniversalSave(
-                format = UniversalFormat.GZIP_JSON,
-                rawText = gzipJson,
-                fields = extractJsonFields(gzipJson)
+            return attachIntegrityInfo(
+                DecodedUniversalSave(
+                    format = UniversalFormat.GZIP_JSON,
+                    rawText = gzipJson,
+                    fields = extractJsonFields(gzipJson)
+                )
             )
         }
 
         // 4b. Binary Zlib-compressed JSON (0x78 ...)
         val zlibJson = tryDecodeZlibJson(rawBytes)
         if (zlibJson != null) {
-            return DecodedUniversalSave(
-                format = UniversalFormat.ZLIB_JSON,
-                rawText = zlibJson,
-                fields = extractJsonFields(zlibJson)
+            return attachIntegrityInfo(
+                DecodedUniversalSave(
+                    format = UniversalFormat.ZLIB_JSON,
+                    rawText = zlibJson,
+                    fields = extractJsonFields(zlibJson)
+                )
             )
         }
 
         // 4c. Base64-wrapped GZip JSON ("H4sI...")
         val b64GzipJson = tryDecodeBase64GzipJson(trimmed)
         if (b64GzipJson != null) {
-            return DecodedUniversalSave(
-                format = UniversalFormat.BASE64_GZIP_JSON,
-                rawText = b64GzipJson,
-                fields = extractJsonFields(b64GzipJson)
+            return attachIntegrityInfo(
+                DecodedUniversalSave(
+                    format = UniversalFormat.BASE64_GZIP_JSON,
+                    rawText = b64GzipJson,
+                    fields = extractJsonFields(b64GzipJson)
+                )
             )
         }
 
         // 4d. Base64-encoded JSON save (Unity / Godot)
         val base64Decoded = tryDecodeBase64Json(trimmed)
         if (base64Decoded != null) {
-            return DecodedUniversalSave(
-                format = UniversalFormat.BASE64_JSON,
-                rawText = base64Decoded,
-                fields = extractJsonFields(base64Decoded)
+            return attachIntegrityInfo(
+                DecodedUniversalSave(
+                    format = UniversalFormat.BASE64_JSON,
+                    rawText = base64Decoded,
+                    fields = extractJsonFields(base64Decoded)
+                )
             )
         }
 
         // 5. Godot ConfigFile / INI save
         if (trimmed.contains("=") && trimmed.lines().any { cfgKvRegex.matches(it) }) {
-            return decodeCfgIni(utf8Text)
+            return attachIntegrityInfo(decodeCfgIni(utf8Text))
         }
 
-        // 6. Fallback: try RPG Maker LZ-String / Zlib codec
-        val rpgFallback = RpgMakerSaveCodec.decodeFile(saveFile)
+        // 5b. Detect known encrypted / proprietary binary saves BEFORE attempting RPG Maker fallback
+        diagnoseUnsupportedBinarySave(saveFile.name, rawBytes)?.let { diagnostic ->
+            throw IllegalArgumentException(diagnostic)
+        }
+
+        // 6. Fallback: try RPG Maker LZ-String / Zlib codec (only if input is valid printable/zlib payload)
+        val rpgFallback = runCatching { RpgMakerSaveCodec.decodeFile(saveFile) }.getOrNull()
+            ?: throw IllegalArgumentException(
+                "File Save '${saveFile.name}' đang ở định dạng nhị phân hoặc mã hóa riêng (không phải JSON/XML/INI/RPG Maker chuẩn). " +
+                    "Không nên sửa trực tiếp để tránh hỏng Save — hãy dùng biến tĩnh trong tab Event & Mod hoặc Menu [MOD] nổi khi chạy game."
+            )
         val fmt = if (rpgFallback.format == RpgMakerSaveCodec.SaveFormat.MZ_ZLIB) {
             UniversalFormat.RPG_MAKER_MZ
         } else {
             UniversalFormat.RPG_MAKER_MV
         }
-        return DecodedUniversalSave(
-            format = fmt,
-            rawText = rpgFallback.jsonText,
-            fields = extractJsonFields(rpgFallback.jsonText),
-            rpgSave = rpgFallback
+        return attachIntegrityInfo(
+            DecodedUniversalSave(
+                format = fmt,
+                rawText = rpgFallback.jsonText,
+                fields = extractJsonFields(rpgFallback.jsonText),
+                rpgSave = rpgFallback
+            )
         )
     }
 
@@ -540,6 +571,112 @@ object UniversalSaveCodec {
 
     private fun unescapeXml(raw: String): String =
         raw.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+    private fun attachIntegrityInfo(decoded: DecodedUniversalSave): DecodedUniversalSave {
+        val found = LinkedHashSet<String>()
+        when (decoded.format) {
+            UniversalFormat.UNITY_PLAYERPREFS_XML -> {
+                val attrNameRx = Regex("""name="([^"]+)"""")
+                for (m in attrNameRx.findAll(decoded.rawText)) {
+                    val key = decodeUrlKey(m.groupValues[1])
+                    if (isIntegrityKey(key)) found += key
+                }
+            }
+            UniversalFormat.GODOT_CFG_INI -> {
+                for (line in decoded.rawText.lines()) {
+                    val k = line.substringBefore('=', "").trim()
+                    if (k.isNotEmpty() && isIntegrityKey(k)) found += k
+                }
+            }
+            else -> {
+                val root = runCatching { json.parseToJsonElement(decoded.rawText) }.getOrNull()
+                if (root != null) {
+                    collectIntegrityJsonKeys(root, "", found, 0)
+                }
+            }
+        }
+        if (found.isEmpty()) return decoded
+        val list = found.take(6).toList()
+        return decoded.copy(
+            hasIntegrityChecksum = true,
+            integrityFields = list,
+            safetyWarning = "Phát hiện trường kiểm tra toàn vẹn/chống sửa (${list.joinToString(", ")}). " +
+                "Nếu game xác thực mã băm khi tải, sửa file Save này có thể khiến game báo hỏng Save — app sẽ tự sao lưu bản gốc vào Save Vault trước khi ghi."
+        )
+    }
+
+    private fun collectIntegrityJsonKeys(el: JsonElement, prefix: String, out: MutableSet<String>, depth: Int) {
+        if (depth > 8 || out.size >= 8) return
+        when (el) {
+            is JsonObject -> {
+                for ((k, v) in el) {
+                    val full = if (prefix.isEmpty()) k else "$prefix.$k"
+                    if (isIntegrityKey(k)) out += full
+                    collectIntegrityJsonKeys(v, full, out, depth + 1)
+                }
+            }
+            is JsonArray -> {
+                el.take(12).forEachIndexed { idx, item ->
+                    collectIntegrityJsonKeys(item, "$prefix[$idx]", out, depth + 1)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun isIntegrityKey(rawKey: String): Boolean {
+        val norm = rawKey.lowercase().replace(Regex("""[^a-z0-9]"""), "")
+        return integrityKeyTokens.any { token ->
+            norm == token || norm.endsWith(token) || norm.startsWith(token)
+        }
+    }
+
+    private fun diagnoseUnsupportedBinarySave(fileName: String, rawBytes: ByteArray): String? {
+        if (rawBytes.isEmpty()) return "File Save '$fileName' rỗng (0 byte)."
+        // Ren'Py Python pickle (0x80 0x02..0x05) or ZIP-wrapped Ren'Py .save ('PK\x03\x04')
+        if (rawBytes.size >= 3 && rawBytes[0] == 0x80.toByte() && rawBytes[1].toInt() in 2..5) {
+            return "File '$fileName' là Save nhị phân Python Pickle (Ren'Py) — không thể sửa trực tiếp bằng trình sửa JSON. Hãy bật Menu [MOD] nổi hoặc chỉnh script .rpy trong tab Event & Mod."
+        }
+        if (rawBytes.size >= 4 && rawBytes[0] == 'P'.code.toByte() && rawBytes[1] == 'K'.code.toByte() && rawBytes[2] == 3.toByte() && rawBytes[3] == 4.toByte()) {
+            return "File '$fileName' là gói Save nén ZIP/Ren'Py nhị phân — không sửa trực tiếp được, hãy dùng Menu [MOD] nổi hoặc sửa biến trong tab Event & Mod."
+        }
+        // Unity .NET BinaryFormatter (00 01 00 00 00 FF FF FF FF)
+        if (rawBytes.size >= 9 &&
+            rawBytes[0] == 0.toByte() && rawBytes[1] == 1.toByte() && rawBytes[2] == 0.toByte() &&
+            rawBytes[3] == 0.toByte() && rawBytes[4] == 0.toByte()
+        ) {
+            return "File '$fileName' là Save nhị phân Unity BinaryFormatter — sửa sai 1 byte sẽ hỏng Save. Hãy dùng tab Event & Mod để chỉnh chỉ số an toàn trong game."
+        }
+        // Godot binary Resource / Variant ('RSRC' / 'GDST' / 'GDSC')
+        if (rawBytes.size >= 4) {
+            val head4 = String(rawBytes, 0, 4, Charsets.ISO_8859_1)
+            if (head4 == "RSRC" || head4 == "GDSC" || head4 == "GDST") {
+                return "File '$fileName' là Save nhị phân Godot ($head4) — không ở dạng text .cfg/JSON. Hãy bật Menu [MOD] nổi khi xuất APK Godot."
+            }
+        }
+        // High ratio of non-printable control/binary bytes (excluding standard Zlib 0x78 header) -> WOLF RPG .sav / AES / XOR encrypted save
+        val isZlib = rawBytes.size >= 2 && rawBytes[0] == 0x78.toByte() &&
+            ((rawBytes[1].toInt() and 0xFF) in setOf(0x01, 0x5E, 0x9C, 0xDA))
+        if (!isZlib) {
+            val sampleLen = minOf(rawBytes.size, 256)
+            var nonPrintable = 0
+            for (i in 0 until sampleLen) {
+                val b = rawBytes[i].toInt() and 0xFF
+                if (b < 0x09 || (b in 0x0E..0x1F) || b == 0x7F || b >= 0x80) {
+                    nonPrintable++
+                }
+            }
+            if (nonPrintable * 100 / sampleLen >= 20) {
+                val wolfHint = if (fileName.endsWith(".sav", ignoreCase = true)) {
+                    " (đặc trưng của WOLF RPG .sav hoặc file Save mã hóa XOR/AES)"
+                } else {
+                    " (file Save nhị phân hoặc mã hóa XOR/AES)"
+                }
+                return "File '$fileName' là Save nhị phân đã mã hóa$wolfHint — không thể sửa trực tiếp an toàn. Hãy chỉnh biến tĩnh trong tab Event & Mod hoặc dùng Menu [MOD] nổi khi chạy game."
+            }
+        }
+        return null
+    }
 
     private fun escapeXml(raw: String): String =
         raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
