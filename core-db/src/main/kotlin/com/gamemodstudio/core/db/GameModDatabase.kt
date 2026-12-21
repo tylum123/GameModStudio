@@ -285,6 +285,9 @@ interface ModValueDao {
     @Query("UPDATE game_values SET moddedValue = :moddedValue WHERE id = :id")
     suspend fun updateModdedValue(id: String, moddedValue: String?)
 
+    @Query("UPDATE game_values SET displayName = :displayName WHERE id = :id")
+    suspend fun updateDisplayName(id: String, displayName: String)
+
     @Query("UPDATE game_values SET moddedValue = NULL WHERE projectId = :projectId")
     suspend fun resetAllModdedValues(projectId: String)
 

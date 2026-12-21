@@ -307,6 +307,8 @@ fun GameModStudioApp(
                             onOpenSaveEditor = { viewModel.openSaveHub() },
                             onRescanModValues = viewModel::rescanActiveProjectModValues,
                             isRescanningModValues = uiState.isRescanningModValues,
+                            onTranslateVarNames = viewModel::translateActiveProjectModVariableNames,
+                            isTranslatingVarNames = uiState.isTranslatingVarNames,
                             hasActiveProject = project != null,
                             projectEngine = project?.engine ?: GameEngine.UNKNOWN,
                             quickModItems = quickModItems,

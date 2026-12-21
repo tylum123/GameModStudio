@@ -291,4 +291,58 @@ class MToolAndFolderPatchTest {
         assertTrue("Manifest must reflect new byte length ${patchedDat.length()}: $updatedManifest", updatedManifest.contains("\"bytes\":${patchedDat.length()}"))
         assertTrue("settings.js assetBuild must be bumped: $updatedSettings", !updatedSettings.contains("\"20261110b\""))
     }
+
+    @Test
+    fun liveWorkspacePatchBacksUpOriginalsSupportsIdempotentRepatchAndCleanRestore() = runTest {
+        val wsDir = tempFolder.newFolder("bw_live_ws")
+        val basicDir = File(wsDir, "Data/BasicData").apply { mkdirs() }
+        val sjis = java.nio.charset.Charset.forName("MS932")
+
+        val projBytes = java.io.ByteArrayOutputStream().apply {
+            fun i32(v: Int) { write(v and 0xFF); write((v ushr 8) and 0xFF); write((v ushr 16) and 0xFF); write((v ushr 24) and 0xFF) }
+            fun str(s: String) { val b = s.toByteArray(sjis); i32(b.size + 1); write(b); write(0) }
+            i32(1); str("アイテム"); i32(2); str("アイテム名"); str("販売価格"); i32(1); str("薬草"); str("")
+            i32(0); i32(0); i32(0); i32(0); i32(0)
+        }.toByteArray()
+        val datBytes = java.io.ByteArrayOutputStream().apply {
+            fun i32(v: Int) { write(v and 0xFF); write((v ushr 8) and 0xFF); write((v ushr 16) and 0xFF); write((v ushr 24) and 0xFF) }
+            fun str(s: String) { val b = s.toByteArray(sjis); i32(b.size + 1); write(b); write(0) }
+            write(byteArrayOf(0x00, 0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D, 0x00, 0xC1.toByte()))
+            i32(1); i32(-2); i32(1); i32(2); i32(2000); i32(1000); i32(1); i32(500); str("薬草"); write(0xC1)
+        }.toByteArray()
+        val datFile = File(basicDir, "DataBase.dat").apply { writeBytes(datBytes) }
+        File(basicDir, "DataBase.project").writeBytes(projBytes)
+        File(wsDir, "settings.js").writeText("""const WoditorGameSettings = { assetBuild: "20261110b" };""")
+        File(wsDir, "asset_manifest.json").writeText(
+            """{"version":1,"files":[{"path":"Data/BasicData/DataBase.dat","bytes":${datBytes.size}}]}"""
+        )
+
+        val parsed = com.gamemodstudio.core.parser.WolfRpgParser().parse("p_live", wsDir)
+        val exporter = FolderPatchExporter()
+
+        // Pass 1: apply first translation
+        val trans1 = parsed.translations.map { e ->
+            if (e.originalText == "薬草") e.copy(translatedText = "Thảo dược cấp 1") else e
+        }
+        val applied1 = exporter.applyLiveWorkspacePatchWithBackup(wsDir, trans1, emptyList())
+        assertTrue(applied1)
+        assertTrue(File(wsDir, "_gms_orig_backup/Data/BasicData/DataBase.dat").isFile)
+        val reparsed1 = com.gamemodstudio.core.parser.WolfRpgParser().parse("p_live", wsDir)
+        assertTrue(reparsed1.translations.any { it.originalText == "Thao duoc cap 1" })
+
+        // Pass 2: re-apply a DIFFERENT length translation using original offsets -> must restore backup first, zero corruption!
+        val trans2 = parsed.translations.map { e ->
+            if (e.originalText == "薬草") e.copy(translatedText = "Thuốc hồi phục siêu cấp Pro Max") else e
+        }
+        val applied2 = exporter.applyLiveWorkspacePatchWithBackup(wsDir, trans2, emptyList())
+        assertTrue(applied2)
+        val reparsed2 = com.gamemodstudio.core.parser.WolfRpgParser().parse("p_live", wsDir)
+        assertTrue(reparsed2.translations.any { it.originalText == "Thuoc hoi phuc sieu cap Pro Max" })
+        assertTrue(File(wsDir, "asset_manifest.json").readText().contains(""""bytes":${datFile.length()}"""))
+
+        // Restore original reverts DataBase.dat byte-for-byte
+        val restored = exporter.restoreOriginalWorkspaceFromBackup(wsDir)
+        assertTrue(restored)
+        assertEquals(datBytes.toList(), datFile.readBytes().toList())
+    }
 }

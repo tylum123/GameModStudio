@@ -49,11 +49,42 @@ data class GamepadConfig(
     val opacity: Float = 0.72f,
     val scale: Float = 1.0f,
     val hapticEnabled: Boolean = true,
-    val eightWayEnabled: Boolean = true
+    val eightWayEnabled: Boolean = true,
+    val leftXFrac: Float = DEFAULT_LEFT_X,
+    val leftYFrac: Float = DEFAULT_LEFT_Y,
+    val rightXFrac: Float = DEFAULT_RIGHT_X,
+    val rightYFrac: Float = DEFAULT_RIGHT_Y
 ) {
     fun sanitized(): GamepadConfig = copy(
         opacity = opacity.coerceIn(MIN_OPACITY, MAX_OPACITY),
-        scale = scale.coerceIn(MIN_SCALE, MAX_SCALE)
+        scale = scale.coerceIn(MIN_SCALE, MAX_SCALE),
+        leftXFrac = leftXFrac.coerceIn(MIN_LEFT_X, MAX_LEFT_X),
+        leftYFrac = leftYFrac.coerceIn(MIN_Y, MAX_Y),
+        rightXFrac = rightXFrac.coerceIn(MIN_RIGHT_X, MAX_RIGHT_X),
+        rightYFrac = rightYFrac.coerceIn(MIN_Y, MAX_Y)
+    )
+
+    fun withDraggedLeft(dxPx: Float, dyPx: Float, screenW: Float, screenH: Float): GamepadConfig {
+        if (!dxPx.isFinite() || !dyPx.isFinite() || screenW <= 0f || screenH <= 0f) return this
+        return copy(
+            leftXFrac = (leftXFrac + dxPx / screenW).coerceIn(MIN_LEFT_X, MAX_LEFT_X),
+            leftYFrac = (leftYFrac + dyPx / screenH).coerceIn(MIN_Y, MAX_Y)
+        )
+    }
+
+    fun withDraggedRight(dxPx: Float, dyPx: Float, screenW: Float, screenH: Float): GamepadConfig {
+        if (!dxPx.isFinite() || !dyPx.isFinite() || screenW <= 0f || screenH <= 0f) return this
+        return copy(
+            rightXFrac = (rightXFrac + dxPx / screenW).coerceIn(MIN_RIGHT_X, MAX_RIGHT_X),
+            rightYFrac = (rightYFrac + dyPx / screenH).coerceIn(MIN_Y, MAX_Y)
+        )
+    }
+
+    fun resetPositions(): GamepadConfig = copy(
+        leftXFrac = DEFAULT_LEFT_X,
+        leftYFrac = DEFAULT_LEFT_Y,
+        rightXFrac = DEFAULT_RIGHT_X,
+        rightYFrac = DEFAULT_RIGHT_Y
     )
 
     companion object {
@@ -61,6 +92,18 @@ data class GamepadConfig(
         const val MAX_OPACITY = 0.95f
         const val MIN_SCALE = 0.75f
         const val MAX_SCALE = 1.35f
+
+        const val DEFAULT_LEFT_X = 0.04f
+        const val DEFAULT_LEFT_Y = 0.96f
+        const val DEFAULT_RIGHT_X = 0.96f
+        const val DEFAULT_RIGHT_Y = 0.96f
+
+        const val MIN_LEFT_X = 0.0f
+        const val MAX_LEFT_X = 0.46f
+        const val MIN_RIGHT_X = 0.54f
+        const val MAX_RIGHT_X = 1.0f
+        const val MIN_Y = 0.22f
+        const val MAX_Y = 0.98f
     }
 }
 
@@ -176,6 +219,10 @@ object GamepadPreferencesStore {
     private const val KEY_SCALE = "scale"
     private const val KEY_HAPTIC = "haptic"
     private const val KEY_EIGHT_WAY = "eight_way"
+    private const val KEY_LEFT_X = "left_x_frac"
+    private const val KEY_LEFT_Y = "left_y_frac"
+    private const val KEY_RIGHT_X = "right_x_frac"
+    private const val KEY_RIGHT_Y = "right_y_frac"
 
     fun load(context: Context): GamepadConfig {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -187,7 +234,11 @@ object GamepadPreferencesStore {
             opacity = prefs.getFloat(KEY_OPACITY, 0.72f),
             scale = prefs.getFloat(KEY_SCALE, 1.0f),
             hapticEnabled = prefs.getBoolean(KEY_HAPTIC, true),
-            eightWayEnabled = prefs.getBoolean(KEY_EIGHT_WAY, true)
+            eightWayEnabled = prefs.getBoolean(KEY_EIGHT_WAY, true),
+            leftXFrac = prefs.getFloat(KEY_LEFT_X, GamepadConfig.DEFAULT_LEFT_X),
+            leftYFrac = prefs.getFloat(KEY_LEFT_Y, GamepadConfig.DEFAULT_LEFT_Y),
+            rightXFrac = prefs.getFloat(KEY_RIGHT_X, GamepadConfig.DEFAULT_RIGHT_X),
+            rightYFrac = prefs.getFloat(KEY_RIGHT_Y, GamepadConfig.DEFAULT_RIGHT_Y)
         ).sanitized()
     }
 
@@ -199,6 +250,10 @@ object GamepadPreferencesStore {
             .putFloat(KEY_SCALE, clean.scale)
             .putBoolean(KEY_HAPTIC, clean.hapticEnabled)
             .putBoolean(KEY_EIGHT_WAY, clean.eightWayEnabled)
+            .putFloat(KEY_LEFT_X, clean.leftXFrac)
+            .putFloat(KEY_LEFT_Y, clean.leftYFrac)
+            .putFloat(KEY_RIGHT_X, clean.rightXFrac)
+            .putFloat(KEY_RIGHT_Y, clean.rightYFrac)
             .apply()
     }
 }

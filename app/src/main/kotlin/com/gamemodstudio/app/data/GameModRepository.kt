@@ -308,6 +308,9 @@ class GameModRepository(
             val workspaceDir = File(existing.internalWorkspacePath)
             if (!workspaceDir.isDirectory) error("Thư mục workspace không còn tồn tại.")
 
+            // If live WebView runner patched binaries in-place, restore untouched originals before rescanning!
+            folderExporter.restoreOriginalWorkspaceFromBackup(workspaceDir)
+
             onProgress(ImportProgress("Đang bảo lưu bản dịch & các biến đã mod...", 0, 1))
             val existingTranslations = database.translationDao().getAllEntries(projectId)
             val transById = existingTranslations
@@ -565,17 +568,20 @@ class GameModRepository(
                 val quick = QuickModClassifier.classifySingle(record) ?: continue
                 // Guardrail: 1-tap presets ONLY modify verified SAFE gameplay variables
                 if (quick.safetyLevel != ModSafetyLevel.SAFE) continue
+                val isDeductionCost = record.displayName.contains("(-=") || record.displayName.contains("(- ")
                 val newValue: String? = when (presetId) {
                     QuickModClassifier.PRESET_ADD_10K_MONEY -> {
                         if (record.dataType == ValueDataType.BOOLEAN || !QuickModClassifier.isMoneyLike(record) ||
-                            QuickModClassifier.isPriceLike(record)
+                            QuickModClassifier.isPriceLike(record) || isDeductionCost
                         ) null else {
                             current.toLongOrNull()?.let { (it + 10_000).toString() }
                                 ?: current.toDoubleOrNull()?.let { (it + 10_000.0).toString() }
                         }
                     }
                     QuickModClassifier.PRESET_PRICE_TO_1 -> {
-                        if (record.dataType == ValueDataType.BOOLEAN || !QuickModClassifier.isPriceLike(record)) null
+                        val isShopCost = QuickModClassifier.isPriceLike(record) ||
+                            (QuickModClassifier.isMoneyLike(record) && isDeductionCost)
+                        if (record.dataType == ValueDataType.BOOLEAN || !isShopCost) null
                         else {
                             val num = current.toDoubleOrNull()
                             if (num != null && num > 1.0) "1" else null
@@ -588,6 +594,7 @@ class GameModRepository(
                             quick.bucket != QuickModBucket.STATS ||
                             QuickModClassifier.isGaugeThresholdLike(record) ||
                             QuickModClassifier.isNumericUnlockReq(record) ||
+                            isDeductionCost ||
                             isLegacyStructural
                         ) null
                         else {
@@ -972,16 +979,107 @@ class GameModRepository(
 
     fun isByoWoditorInstalled(): Boolean = byoManager.isRuntimeInstalled()
 
-    suspend fun syncLiveManualTransJson(projectId: String) = withContext(Dispatchers.IO) {
-        val project = database.projectDao().getProjectById(projectId) ?: return@withContext
-        val workspaceDir = File(project.internalWorkspacePath)
-        if (!workspaceDir.isDirectory) return@withContext
-        val entries = database.translationDao().getAllEntries(projectId).map { it.toDomain() }
-        MToolManualTransExporter.exportManualTransJson(
-            entries = entries,
-            outputFile = File(workspaceDir, "ManualTransFile.json")
-        )
-    }
+    suspend fun translateModVariableNamesWithAi(projectId: String, maxUniqueNames: Int = 90): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val allValues = database.modValueDao().getAllValues(projectId).map { it.toDomain() }
+                val cjkOrUntranslatedRegex = Regex("""[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]""")
+                val opSuffixRegex = Regex("""(\s*\((?:[+\-]?=)\s*-?\d+(?:\.\d+)?\)\s*)$""")
+
+                // Group records by clean base displayName (excluding operator suffix like " (-= 10000)")
+                val baseToRecords = linkedMapOf<String, MutableList<Pair<GameValueRecord, String>>>()
+                for (rec in allValues) {
+                    val m = opSuffixRegex.find(rec.displayName)
+                    val opSuffix = m?.groupValues?.get(1).orEmpty()
+                    val base = if (m != null) rec.displayName.removeRange(m.range).trim() else rec.displayName.trim()
+                    if (base.isBlank() || !cjkOrUntranslatedRegex.containsMatchIn(base)) continue
+                    baseToRecords.getOrPut(base) { mutableListOf() }.add(rec to opSuffix)
+                }
+
+                val targetBases = baseToRecords.keys.take(maxUniqueNames)
+                if (targetBases.isEmpty()) return@runCatching 0
+
+                val glossary = database.glossaryDao().getAllTerms(projectId).map { it.toDomain() }
+                val translator = activeTranslator()
+                var updatedRecords = 0
+
+                for (chunk in targetBases.chunked(30)) {
+                    val fakeEntries = chunk.mapIndexed { idx, baseName ->
+                        TranslationEntry(
+                            id = "var_name_$idx",
+                            projectId = projectId,
+                            eventNodeId = null,
+                            sourceFile = "ModVariables",
+                            jsonOrBinaryPath = "var::$idx",
+                            speaker = "Game Variable / Event Name",
+                            originalText = baseName
+                        )
+                    }
+                    val translated = translator.translateBatch(
+                        entries = fakeEntries,
+                        targetLanguage = preferences.targetLanguage,
+                        glossary = glossary
+                    )
+                    database.withTransaction {
+                        chunk.forEachIndexed { idx, baseName ->
+                            val viName = translated["var_name_$idx"]?.trim()
+                            if (!viName.isNullOrBlank() && viName != baseName) {
+                                for ((rec, opSuffix) in baseToRecords[baseName].orEmpty()) {
+                                    database.modValueDao().updateDisplayName(rec.id, "$viName$opSuffix")
+                                    updatedRecords++
+                                }
+                            }
+                        }
+                    }
+                }
+                updatedRecords
+            }
+        }
+
+    suspend fun syncLiveManualTransJson(projectId: String, applyBinaryPatchForRunner: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            val project = database.projectDao().getProjectById(projectId) ?: return@withContext
+            val workspaceDir = File(project.internalWorkspacePath)
+            if (!workspaceDir.isDirectory) return@withContext
+            val entries = database.translationDao().getAllEntries(projectId).map { it.toDomain() }
+            MToolManualTransExporter.exportManualTransJson(
+                entries = entries,
+                outputFile = File(workspaceDir, "ManualTransFile.json")
+            )
+
+            // For WOLF RPG (Browser Woditor) and non-RPG-Maker HTML5 games, apply translations & modded
+            // values directly to the live runner workspace (with clean _gms_orig_backup/ preservation)
+            // so translated Vietnamese dialogue & modded shop/stats appear immediately in-game!
+            val engine = runCatching { GameEngine.valueOf(project.engine) }.getOrDefault(GameEngine.UNKNOWN)
+            val needsWorkspacePatch = applyBinaryPatchForRunner && (
+                engine == GameEngine.WOLF_RPG ||
+                    engine == GameEngine.UNKNOWN ||
+                    File(workspaceDir, "asset_manifest.json").isFile ||
+                    File(workspaceDir, "assets/public/asset_manifest.json").isFile
+                )
+            if (needsWorkspacePatch) {
+                val values = database.modValueDao().getAllValues(projectId).map { it.toDomain() }
+                val activeTrans = entries.filter { !it.translatedText.isNullOrBlank() }
+                val activeMods = values.filter { it.moddedValue != null && it.moddedValue != it.originalValue }
+                val stamp = buildString {
+                    append(activeTrans.size).append(':')
+                    append(activeMods.size).append(':')
+                    append(activeTrans.fold(17L) { acc, e -> acc * 31L + (e.translatedText?.hashCode() ?: 0) }).append(':')
+                    append(activeMods.fold(17L) { acc, m -> acc * 31L + (m.moddedValue?.hashCode() ?: 0) })
+                }
+                val stampFile = File(workspaceDir, "${FolderPatchExporter.LIVE_BACKUP_DIR_NAME}/.patch_stamp")
+                val prevStamp = if (stampFile.isFile) runCatching { stampFile.readText(Charsets.UTF_8) }.getOrNull() else null
+                if (stamp != prevStamp) {
+                    if (activeTrans.isEmpty() && activeMods.isEmpty()) {
+                        folderExporter.restoreOriginalWorkspaceFromBackup(workspaceDir)
+                    } else {
+                        folderExporter.applyLiveWorkspacePatchWithBackup(workspaceDir, activeTrans, activeMods)
+                        stampFile.parentFile?.mkdirs()
+                        stampFile.writeText(stamp, Charsets.UTF_8)
+                    }
+                }
+            }
+        }
 
     suspend fun seedDemoProject(): Result<GameProject> = withContext(Dispatchers.IO) {
         runCatching {

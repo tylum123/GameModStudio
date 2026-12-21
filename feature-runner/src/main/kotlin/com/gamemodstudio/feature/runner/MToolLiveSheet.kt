@@ -94,6 +94,7 @@ fun MToolLiveSheet(
     capabilities: MToolCapabilities,
     gamepadConfig: GamepadConfig,
     onUpdateGamepadConfig: (GamepadConfig) -> Unit,
+    onStartEditPadPositions: () -> Unit = {},
     evalJs: (script: String, onResult: (String?) -> Unit) -> Unit,
     onRefreshCapabilities: () -> Unit,
     onTapQuickKey: (GamepadKey) -> Unit,
@@ -374,6 +375,10 @@ fun MToolLiveSheet(
                         capabilities = capabilities,
                         gamepadConfig = gamepadConfig,
                         onUpdateGamepadConfig = onUpdateGamepadConfig,
+                        onStartEditPadPositions = {
+                            onDismiss()
+                            onStartEditPadPositions()
+                        },
                         mapQuery = mapQuery,
                         onMapQueryChange = { mapQuery = it },
                         maps = mapList,
@@ -1017,6 +1022,7 @@ private fun MapAndPadTab(
     capabilities: MToolCapabilities,
     gamepadConfig: GamepadConfig,
     onUpdateGamepadConfig: (GamepadConfig) -> Unit,
+    onStartEditPadPositions: () -> Unit,
     mapQuery: String,
     onMapQueryChange: (String) -> Unit,
     maps: List<LiveMapItem>,
@@ -1122,6 +1128,24 @@ private fun MapAndPadTab(
                     }
                     QuickToggleRow("Rung phản hồi nhẹ khi chạm phím", gamepadConfig.hapticEnabled) {
                         onUpdateGamepadConfig(gamepadConfig.copy(hapticEnabled = it))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onStartEditPadPositions,
+                            enabled = gamepadConfig.layout != GamepadLayoutMode.HIDDEN,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.AccentCyan)
+                        ) {
+                            Text("Kéo chỉnh vị trí nút", color = StudioPalette.CanvasDeep, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { onUpdateGamepadConfig(gamepadConfig.resetPositions()) }
+                        ) {
+                            Text("Đặt lại", maxLines = 1)
+                        }
                     }
                 }
             }

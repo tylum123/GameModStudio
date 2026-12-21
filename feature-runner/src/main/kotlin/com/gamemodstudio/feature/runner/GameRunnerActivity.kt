@@ -167,6 +167,7 @@ class GameRunnerActivity : ComponentActivity() {
                 var showModSheet by remember { mutableStateOf(false) }
                 var initialSheetTab by remember { mutableStateOf(MToolSheetTab.QUICK) }
                 var showPadQuickStrip by remember { mutableStateOf(false) }
+                var isEditingPadPositions by remember { mutableStateOf(false) }
                 var gamepadConfig by remember { mutableStateOf(initialPadConfig) }
                 var autoDashLocked by remember { mutableStateOf(false) }
                 var isLandscape by remember { mutableStateOf(startLandscape) }
@@ -348,6 +349,12 @@ class GameRunnerActivity : ComponentActivity() {
                             VirtualGamepadOverlay(
                                 config = gamepadConfig,
                                 autoDashLocked = autoDashLocked,
+                                isEditingPositions = isEditingPadPositions,
+                                onUpdateConfig = { updatePadConfig(it) },
+                                onFinishEditingPositions = {
+                                    isEditingPadPositions = false
+                                    applyImmersiveFullscreen()
+                                },
                                 onToggleAutoDash = {
                                     autoDashLocked = !autoDashLocked
                                     sendVirtualKey(GamepadKey.SHIFT, autoDashLocked)
@@ -359,6 +366,7 @@ class GameRunnerActivity : ComponentActivity() {
                         }
 
                         // Compact translucent top-right HUD pills + 1-tap Pad Style Strip
+                        if (!isEditingPadPositions) {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -449,6 +457,25 @@ class GameRunnerActivity : ComponentActivity() {
                                         Surface(
                                             onClick = {
                                                 showPadQuickStrip = false
+                                                if (gamepadConfig.layout == GamepadLayoutMode.HIDDEN) {
+                                                    updatePadConfig(gamepadConfig.copy(layout = GamepadLayoutMode.ANALOG_STICK))
+                                                }
+                                                isEditingPadPositions = true
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = StudioPalette.SurfaceCard
+                                        ) {
+                                            Text(
+                                                text = "Vị trí",
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StudioPalette.StatusSuccess,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                showPadQuickStrip = false
                                                 initialSheetTab = MToolSheetTab.MAP_PAD
                                                 refreshCapabilities()
                                                 showModSheet = true
@@ -468,6 +495,7 @@ class GameRunnerActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        }
                     }
 
                     if (showModSheet) {
@@ -477,6 +505,12 @@ class GameRunnerActivity : ComponentActivity() {
                             capabilities = capabilities,
                             gamepadConfig = gamepadConfig,
                             onUpdateGamepadConfig = { updatePadConfig(it) },
+                            onStartEditPadPositions = {
+                                if (gamepadConfig.layout == GamepadLayoutMode.HIDDEN) {
+                                    updatePadConfig(gamepadConfig.copy(layout = GamepadLayoutMode.ANALOG_STICK))
+                                }
+                                isEditingPadPositions = true
+                            },
                             evalJs = { js, cb -> evalJs(js, cb) },
                             onRefreshCapabilities = { refreshCapabilities() },
                             onTapQuickKey = { key ->

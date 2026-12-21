@@ -112,6 +112,7 @@ data class StudioUiState(
     val vaultBackups: List<ShizukuSaveBridge.VaultBackupSummary> = emptyList(),
     val isScanningSaves: Boolean = false,
     val isRescanningModValues: Boolean = false,
+    val isTranslatingVarNames: Boolean = false,
     val isPortingApk: Boolean = false,
     val pendingPortConfig: PendingPortConfig? = null,
     val rawFileEditorState: RawFileEditorUiState? = null
@@ -1004,9 +1005,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun translateActiveProjectModVariableNames() {
+        val projectId = _uiState.value.activeProjectId ?: return
+        if (_uiState.value.isTranslatingVarNames) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTranslatingVarNames = true) }
+            repository.translateModVariableNamesWithAi(projectId)
+                .onSuccess { count ->
+                    _uiState.update { it.copy(isTranslatingVarNames = false) }
+                    _messages.tryEmit(
+                        if (count > 0) "Đã dịch tên $count biến Mod sang Tiếng Việt dễ hiểu!"
+                        else "Không còn tên biến tiếng Nhật/Trung nào cần dịch."
+                    )
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isTranslatingVarNames = false) }
+                    _messages.tryEmit("Lỗi dịch tên biến AI: ${err.message}")
+                }
+        }
+    }
+
     fun prepareLiveRun(projectId: String, onReady: () -> Unit) {
         viewModelScope.launch {
-            repository.syncLiveManualTransJson(projectId)
+            _uiState.update {
+                it.copy(importProgress = ImportProgress("Đang áp dụng bản dịch & Mod vào game để chạy...", 0, 0))
+            }
+            try {
+                repository.syncLiveManualTransJson(projectId, applyBinaryPatchForRunner = true)
+            } finally {
+                _uiState.update { it.copy(importProgress = null) }
+            }
             onReady()
         }
     }

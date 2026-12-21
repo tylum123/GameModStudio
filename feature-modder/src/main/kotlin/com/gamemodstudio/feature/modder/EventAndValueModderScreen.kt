@@ -97,6 +97,8 @@ fun EventAndValueModderPagingScreen(
     onOpenSaveEditor: () -> Unit,
     onRescanModValues: () -> Unit = {},
     isRescanningModValues: Boolean = false,
+    onTranslateVarNames: () -> Unit = {},
+    isTranslatingVarNames: Boolean = false,
     hasActiveProject: Boolean = true,
     projectEngine: GameEngine = GameEngine.UNKNOWN,
     quickModItems: List<QuickModItem> = emptyList(),
@@ -206,15 +208,29 @@ fun EventAndValueModderPagingScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (hasActiveProject) {
                             OutlinedButton(
+                                onClick = onTranslateVarNames,
+                                enabled = !isTranslatingVarNames,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.65f)),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (isTranslatingVarNames) "Đang dịch..." else "Dịch tên AI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioPalette.AccentCyan,
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
                                 onClick = onRescanModValues,
                                 enabled = !isRescanningModValues,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, StudioPalette.BorderStrong),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                             ) {
                                 Text(
-                                    text = if (isRescanningModValues) "Đang quét..." else "Quét biến",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = if (isRescanningModValues) "Đang quét..." else "Quét",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = StudioPalette.StatusWarning,
                                     maxLines = 1
                                 )
@@ -224,11 +240,11 @@ fun EventAndValueModderPagingScreen(
                             onClick = onOpenSaveEditor,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, StudioPalette.BorderStrong),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Rounded.Save, contentDescription = null, tint = StudioPalette.AccentCyan, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Save", style = MaterialTheme.typography.labelMedium, color = StudioPalette.TextPrimary, maxLines = 1)
+                            Icon(Icons.Rounded.Save, contentDescription = null, tint = StudioPalette.AccentCyan, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Save", style = MaterialTheme.typography.labelSmall, color = StudioPalette.TextPrimary, maxLines = 1)
                         }
                     }
                 }
@@ -760,6 +776,22 @@ private fun QuickModItemCard(
                 containerColor = safetyColor.copy(alpha = 0.16f),
                 contentColor = safetyColor
             )
+        }
+        if (item.actionHint.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = StudioPalette.AccentCyan.copy(alpha = 0.11f),
+                border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.35f))
+            ) {
+                Text(
+                    text = item.actionHint,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioPalette.AccentCyan
+                )
+            }
         }
         if (item.safetyReason.isNotBlank()) {
             Text(

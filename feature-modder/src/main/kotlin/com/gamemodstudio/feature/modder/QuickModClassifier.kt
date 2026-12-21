@@ -31,7 +31,8 @@ data class QuickModItem(
     val subtitle: String,
     val priority: Int,
     val safetyLevel: ModSafetyLevel = ModSafetyLevel.CAUTION,
-    val safetyReason: String = ""
+    val safetyReason: String = "",
+    val actionHint: String = ""
 )
 
 /**
@@ -164,11 +165,12 @@ object QuickModClassifier {
         val cleanObjCode = objRaw.replace(Regex("""\s*\[[^\]]+]"""), "").trim()
 
         val friendlyObj = buildString {
+            val translatedTitle = inGameTitle?.let { translateGameObjectCodeToVietnamese(it) }
             val translatedCode = translateGameObjectCodeToVietnamese(cleanObjCode)
-            if (!inGameTitle.isNullOrBlank()) {
-                append(inGameTitle)
-                if (translatedCode != inGameTitle && translatedCode.isNotBlank()) {
-                    append(" (").append(translatedCode).append(")")
+            if (!translatedTitle.isNullOrBlank()) {
+                append(translatedTitle)
+                if (translatedCode != translatedTitle && translatedCode.isNotBlank()) {
+                    append(" • ").append(translatedCode)
                 }
             } else {
                 append(translatedCode)
@@ -208,16 +210,44 @@ object QuickModClassifier {
             Regex("""(?i)\bCard\b""") to "Thẻ bài",
             Regex("""(?i)\bBS_(\d+)\b""") to "#$1",
             Regex("""(?i)\bItem_(\d+)\b""") to "#$1",
+            Regex("""ネットショップ""") to "Cửa hàng Online",
+            Regex("""ショップ""") to "Cửa hàng (Shop)",
+            Regex("""アイテム""") to "Vật phẩm",
+            Regex("""武器""") to "Vũ khí",
+            Regex("""防具""") to "Áo giáp",
+            Regex("""スキル""") to "Kỹ năng",
+            Regex("""夜コマンド""") to "Lệnh ban đêm",
+            Regex("""朝コマンド""") to "Lệnh buổi sáng",
+            Regex("""昼コマンド""") to "Lệnh buổi trưa",
+            Regex("""夕方""") to "Buổi chiều",
+            Regex("""バイト""") to "Làm thêm",
+            Regex("""仕事""") to "Công việc",
+            Regex("""お風呂|風呂""") to "Nhà tắm",
+            Regex("""料理|食事""") to "Nấu ăn / Ăn uống",
+            Regex("""衣装|服装""") to "Trang phục",
+            Regex("""下着""") to "Đồ lót",
+            Regex("""部屋""") to "Phòng",
+            Regex("""イベント""") to "Sự kiện",
+            Regex("""フラグ""") to "Cờ sự kiện",
+            Regex("""スイッチ""") to "Công tắc",
+            Regex("""解禁|開放""") to "Mở khóa",
+            Regex("""回数""") to "Số lần",
+            Regex("""日数""") to "Số ngày",
+            Regex("""時間""") to "Thời gian",
             Regex("""所持金""") to "Tiền (所持金)",
             Regex("""販売価格""") to "Giá bán Shop",
             Regex("""取得金額""") to "Tiền thưởng (Gold)",
             Regex("""取得経験値""") to "Kinh nghiệm nhận (EXP)",
             Regex("""妹信頼度""") to "Thiện cảm / Tin cậy",
             Regex("""信頼度""") to "Độ tin cậy / Thiện cảm",
+            Regex("""好感度""") to "Độ thiện cảm",
+            Regex("""親愛度""") to "Độ thân mật",
             Regex("""妹感度""") to "Độ nhạy",
             Regex("""妹機嫌""") to "Tâm trạng",
             Regex("""妹快感""") to "Khoái cảm",
             Regex("""スタミナ消費""") to "Tiêu hao thể lực",
+            Regex("""体力""") to "Thể lực",
+            Regex("""睡眠深さ""") to "Độ sâu giấc ngủ",
             Regex("""最大HP""") to "Máu tối đa (HP)",
             Regex("""最大SP""") to "SP tối đa",
             Regex("""HP回復""") to "Hồi máu (HP)",
@@ -324,9 +354,10 @@ object QuickModClassifier {
         }
 
         val labelPrefix = buildFriendlyPrefix(tokens, record.dataType, bucket)
-        val humanized = humanizeDisplayName(record.displayName).take(68)
+        val humanized = humanizeDisplayName(record.displayName).take(78)
         val friendlyTitle = "$labelPrefix • $humanized"
         val subtitle = "${record.sourceFile} (${record.category})"
+        val actionHint = buildActionHint(record, tokens)
 
         var priority = 10
         if (safetyLevel == ModSafetyLevel.SAFE) priority += 50
@@ -344,8 +375,39 @@ object QuickModClassifier {
             subtitle = subtitle,
             priority = priority,
             safetyLevel = safetyLevel,
-            safetyReason = safetyReason
+            safetyReason = safetyReason,
+            actionHint = actionHint
         )
+    }
+
+    /**
+     * Generates a plain-Vietnamese direction-aware tip so players know IMMEDIATELY whether to
+     * lower a value (cost/threshold/unlock requirement) or raise it (reward/stat/money).
+     */
+    fun buildActionHint(record: GameValueRecord, tokens: Set<String> = extractSemanticTokens(record)): String {
+        val raw = record.displayName
+        return when {
+            raw.contains("(-=") || raw.contains("(- ") ->
+                "Lệnh TRỪ (chi phí / tiêu hao) → Giảm về 0 hoặc 1 để mua/dùng gần như miễn phí."
+            raw.contains("(+=") || raw.contains("(+ ") ->
+                "Lệnh CỘNG (thưởng / tăng chỉ số) → Tăng số lên cao để nhận nhiều hơn mỗi lần kích hoạt."
+            isPriceLike(record) ->
+                "Giá bán Shop → Giảm về 1 để mua vật phẩm siêu rẻ."
+            isNumericUnlockReq(record) ->
+                "Điều kiện mở khóa → Đặt về 0 để mở mua/chơi sớm ngay từ đầu."
+            isGaugeThresholdLike(record) ->
+                "Ngưỡng đầy thanh đo → Giảm nhỏ (vd: 5–10) để lên cấp nhanh hơn."
+            record.dataType == ValueDataType.BOOLEAN ->
+                "Công tắc Bật/Tắt → Gạt ON để bật tính năng hoặc mở khóa sự kiện."
+            raw.contains("(= ") ->
+                "Gán giá trị trực tiếp → Đặt đúng mức bạn mong muốn trong vùng An toàn."
+            tokens.any { it in moneyTokens } ->
+                "Tiền tệ / phần thưởng → Tăng số lên để có nhiều tiền hơn."
+            tokens.any { it in safeStatTokens } ->
+                "Chỉ số nhân vật / hiệu ứng → Tăng x2–x5 để mạnh và lên điểm nhanh hơn."
+            else ->
+                "Biến sự kiện / tiến độ → Sửa nhẹ từng biến và kiểm tra lại trong game."
+        }
     }
 
     fun extractQuickMods(allValues: List<GameValueRecord>, maxPerBucket: Int = 40): List<QuickModItem> {

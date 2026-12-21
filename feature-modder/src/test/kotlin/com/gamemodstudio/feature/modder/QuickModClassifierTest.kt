@@ -248,5 +248,20 @@ class QuickModClassifierTest {
         assertEquals(QuickModBucket.STATS, qTrust.bucket)
         assertEquals(ModSafetyLevel.SAFE, qTrust.safetyLevel)
         assertTrue(qTrust.friendlyTitle.contains("Thiện cảm", ignoreCase = true))
+        assertTrue("Expected positive gain guidance, got: ${qTrust.actionHint}", qTrust.actionHint.contains("tăng", ignoreCase = true))
+
+        val wolfShopSpend = GameValueRecord(
+            id = "w4",
+            projectId = "p",
+            category = "WolfVariables",
+            sourceFile = "CommonEvent.dat",
+            pathKey = "Data/BasicData/CommonEvent.dat::i32@1800",
+            displayName = "[CE#250 ネットショップ] 所持金 (-= 10000)",
+            dataType = ValueDataType.INT,
+            originalValue = "10000"
+        )
+        val qSpend = QuickModClassifier.classifySingle(wolfShopSpend)!!
+        assertTrue("Expected Vietnamese shop name, got: ${qSpend.friendlyTitle}", qSpend.friendlyTitle.contains("Cửa hàng Online"))
+        assertTrue("Expected cost-lowering guidance for -=, got: ${qSpend.actionHint}", qSpend.actionHint.contains("giảm", ignoreCase = true))
     }
 }

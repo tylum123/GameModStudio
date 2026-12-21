@@ -126,4 +126,30 @@ class VirtualGamepadEngineTest {
         assertEquals(0.75f, clamped.scale, 0.001f)
         assertFalse(clamped.eightWayEnabled)
     }
+
+    @Test
+    fun dragPositionUpdatesClampInsideSafeScreenHalvesAndResetCleanly() {
+        val base = GamepadConfig()
+        val draggedLeft = base.withDraggedLeft(dxPx = 200f, dyPx = -300f, screenW = 1000f, screenH = 1000f)
+        assertTrue(draggedLeft.leftXFrac in 0.0f..0.46f)
+        assertTrue(draggedLeft.leftYFrac in 0.22f..0.98f)
+        assertTrue(draggedLeft.leftXFrac > base.leftXFrac)
+        assertTrue(draggedLeft.leftYFrac < base.leftYFrac)
+
+        // Extreme drag cannot push left pad into right half or off-screen
+        val clampedLeft = base.withDraggedLeft(dxPx = 9000f, dyPx = -9000f, screenW = 1000f, screenH = 1000f)
+        assertEquals(0.46f, clampedLeft.leftXFrac, 0.001f)
+        assertEquals(0.22f, clampedLeft.leftYFrac, 0.001f)
+
+        val clampedRight = base.withDraggedRight(dxPx = -9000f, dyPx = 9000f, screenW = 1000f, screenH = 1000f)
+        assertEquals(0.54f, clampedRight.rightXFrac, 0.001f)
+        assertEquals(0.98f, clampedRight.rightYFrac, 0.001f)
+
+        // Zero screen size is a safe no-op
+        assertEquals(base, base.withDraggedLeft(50f, 50f, 0f, 0f))
+
+        val reset = clampedLeft.resetPositions()
+        assertEquals(GamepadConfig.DEFAULT_LEFT_X, reset.leftXFrac, 0.001f)
+        assertEquals(GamepadConfig.DEFAULT_RIGHT_X, reset.rightXFrac, 0.001f)
+    }
 }

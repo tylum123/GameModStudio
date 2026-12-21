@@ -120,6 +120,97 @@ class FolderPatchExporter(
         }
     }
 
+    /**
+     * Safely applies translations & modded values directly to the live WebView Runner workspace
+     * while preserving clean originals inside `_gms_orig_backup/`.
+     *
+     * Guarantees:
+     * - First run saves untouched original files into `_gms_orig_backup/` before modifying anything.
+     * - Subsequent runs restore clean original bytes from `_gms_orig_backup/` first so binary
+     *   offsets (e.g., WOLF `.dat`/`.mps` string length prefixes) NEVER drift or corrupt on re-patch.
+     */
+    fun applyLiveWorkspacePatchWithBackup(
+        workspaceDir: File,
+        entries: List<TranslationEntry>,
+        moddedValues: List<GameValueRecord>
+    ): Boolean {
+        if (!workspaceDir.isDirectory) return false
+        val activeTranslations = entries.filter { !it.translatedText.isNullOrBlank() }
+        val activeMods = moddedValues.filter { it.moddedValue != null && it.moddedValue != it.originalValue }
+        if (activeTranslations.isEmpty() && activeMods.isEmpty()) {
+            return false
+        }
+
+        val backupRoot = File(workspaceDir, LIVE_BACKUP_DIR_NAME)
+        val targetRelPaths = buildSet {
+            activeTranslations.forEach { e ->
+                val rel = e.jsonOrBinaryPath.substringBefore("::").trimStart('/')
+                if (rel.isNotEmpty() && !rel.contains("..")) add(rel)
+            }
+            activeMods.forEach { m ->
+                val rel = m.pathKey.substringBefore("::").trimStart('/')
+                if (rel.isNotEmpty() && !rel.contains("..")) add(rel)
+            }
+            // Always back up Browser Woditor manifest & settings if present
+            listOf(
+                "asset_manifest.json",
+                "settings.js",
+                "assets/public/asset_manifest.json",
+                "assets/public/settings.js",
+                "assets/www/asset_manifest.json",
+                "assets/www/settings.js",
+                "assets/game/asset_manifest.json",
+                "assets/game/settings.js"
+            ).forEach { metaRel ->
+                if (File(workspaceDir, metaRel).isFile) add(metaRel)
+            }
+        }
+
+        for (rel in targetRelPaths) {
+            val liveFile = File(workspaceDir, rel)
+            val backupFile = File(backupRoot, rel)
+            if (backupFile.isFile) {
+                liveFile.parentFile?.mkdirs()
+                backupFile.copyTo(liveFile, overwrite = true)
+            } else if (liveFile.isFile) {
+                backupFile.parentFile?.mkdirs()
+                liveFile.copyTo(backupFile, overwrite = false)
+            }
+        }
+
+        applyFolderPatchWithOptions(
+            workspaceDir = workspaceDir,
+            entries = activeTranslations,
+            moddedValues = activeMods,
+            outputDir = workspaceDir,
+            injectVietnameseFont = false,
+            injectInGameModMenu = false
+        )
+        return true
+    }
+
+    /**
+     * Reverts every file previously patched for live WebView playback back to its untouched original.
+     */
+    fun restoreOriginalWorkspaceFromBackup(workspaceDir: File): Boolean {
+        val backupRoot = File(workspaceDir, LIVE_BACKUP_DIR_NAME)
+        if (!backupRoot.isDirectory) return false
+        var restoredAny = false
+        backupRoot.walkTopDown().filter { it.isFile && it.name != ".patch_stamp" }.forEach { bak ->
+            val rel = bak.relativeTo(backupRoot).path
+            val dest = File(workspaceDir, rel)
+            dest.parentFile?.mkdirs()
+            bak.copyTo(dest, overwrite = true)
+            restoredAny = true
+        }
+        File(backupRoot, ".patch_stamp").delete()
+        return restoredAny
+    }
+
+    companion object {
+        const val LIVE_BACKUP_DIR_NAME = "_gms_orig_backup"
+    }
+
     private fun patchApkWorkspace(
         outputDir: File,
         activeTranslations: List<TranslationEntry>,
