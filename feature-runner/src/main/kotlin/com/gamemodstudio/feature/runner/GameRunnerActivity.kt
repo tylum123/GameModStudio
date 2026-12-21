@@ -7,7 +7,6 @@ import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -26,40 +25,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,13 +50,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -88,18 +67,19 @@ import java.io.File
 
 /**
  * Hardware-accelerated immersive WebView runner with:
- * - Viewport auto-fit (`useWideViewPort` + `loadWithOverviewMode`) & 1-tap Landscape/Portrait switch
- * - O(1) MTool Live Translate hook + scrollable Floating Mod Menu
- * - Optional translucent touch Gamepad (D-Pad + OK / ESC / SHIFT)
- * - Safe lifecycle pause/resume & Back-button confirmation so gameplay progress is never lost
+ * - Viewport auto-fit & 1-tap Landscape/Portrait switch
+ * - O(1) MTool Pro Live Hook + 5-Tab Live Mod Sheet (Quick / Variables / Switches / Items & Party / Map & Pad)
+ * - Multi-touch 4-Layout Virtual Gamepad (Analog Stick / Continuous Slide D-Pad / Compact RPG / Hidden)
+ *   with Quick Pad Switcher strip, Auto-Dash lock, Haptics, Opacity & Scale persistence
+ * - Safe lifecycle pause/resume & Back-button handling
  */
 class GameRunnerActivity : ComponentActivity() {
 
     private var server: LocalGameHttpServer? = null
     private var webViewRef: WebView? = null
     private var openSheetCallback: (() -> Unit)? = null
+    private var releaseAutoDashCallback: (() -> Unit)? = null
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,6 +103,15 @@ class GameRunnerActivity : ComponentActivity() {
         }
         applyImmersiveFullscreen()
 
+        val savedPadConfig = GamepadPreferencesStore.load(this)
+        val initialPadConfig = if (!initialGamepad) {
+            savedPadConfig.copy(layout = GamepadLayoutMode.HIDDEN)
+        } else if (savedPadConfig.layout == GamepadLayoutMode.HIDDEN) {
+            savedPadConfig.copy(layout = GamepadLayoutMode.ANALOG_STICK)
+        } else {
+            savedPadConfig
+        }
+
         val workspaceDir = File(workspacePath)
         val manualTransFile = File(workspaceDir, "ManualTransFile.json")
         val byoRuntimeDir = ByoWoditorRuntimeManager(File(filesDir, "runtimes")).resolveServeRoot()
@@ -130,12 +119,7 @@ class GameRunnerActivity : ComponentActivity() {
         val missingEntryError = resolveEntryError(workspaceDir, engine, byoRuntimeDir)
         var launchUrl: String? = null
         if (missingEntryError == null) {
-            val isRpgWeb = engine == GameEngine.RPG_MAKER_MV ||
-                engine == GameEngine.RPG_MAKER_MZ ||
-                (engine == GameEngine.ANDROID_APK && (
-                    File(workspaceDir, "assets/www/data/System.json").isFile ||
-                        File(workspaceDir, "assets/data/System.json").isFile
-                    ))
+            val isRpgWeb = isRpgMakerWebWorkspace(workspaceDir, engine)
             val httpServer = LocalGameHttpServer(
                 gameRootDir = workspaceDir,
                 translationsJsonProvider = {
@@ -166,40 +150,76 @@ class GameRunnerActivity : ComponentActivity() {
         setContent {
             GameModStudioTheme {
                 var showModSheet by remember { mutableStateOf(false) }
-                var showGamepad by remember { mutableStateOf(initialGamepad && missingEntryError == null) }
+                var initialSheetTab by remember { mutableStateOf(MToolSheetTab.QUICK) }
+                var showPadQuickStrip by remember { mutableStateOf(false) }
+                var gamepadConfig by remember { mutableStateOf(initialPadConfig) }
+                var autoDashLocked by remember { mutableStateOf(false) }
                 var isLandscape by remember { mutableStateOf(startLandscape) }
                 var loadProgress by remember { mutableIntStateOf(0) }
-                var liveTranslate by remember { mutableStateOf(initialLiveTranslate) }
-                var speedMult by remember { mutableIntStateOf(1) }
-                var noClip by remember { mutableStateOf(false) }
-                var goldInput by remember { mutableStateOf("99999") }
-                var varIdInput by remember { mutableStateOf("1") }
-                var varValInput by remember { mutableStateOf("100") }
-                var switchIdInput by remember { mutableStateOf("1") }
-                var switchVal by remember { mutableStateOf(true) }
-
-                openSheetCallback = { showModSheet = !showModSheet }
-
-                fun evalJs(script: String) {
-                    webViewRef?.evaluateJavascript(script, null)
+                var capabilities by remember {
+                    mutableStateOf(MToolCapabilities(liveTranslate = initialLiveTranslate))
                 }
 
-                fun sendVirtualKey(androidKeyCode: Int, jsKey: String, jsKeyCode: Int, isDown: Boolean) {
+                fun evalJs(script: String, onResult: (String?) -> Unit = {}) {
+                    val wv = webViewRef ?: run {
+                        onResult(null)
+                        return
+                    }
+                    wv.evaluateJavascript(script) { value -> onResult(value) }
+                }
+
+                fun refreshCapabilities() {
+                    evalJs("window.__GMS_MOD__ ? window.__GMS_MOD__.getCapabilities() : null") { raw ->
+                        capabilities = MToolLiveCodec.parseCapabilities(raw)
+                    }
+                }
+
+                fun sendVirtualKey(key: GamepadKey, isDown: Boolean) {
                     val wv = webViewRef ?: return
                     val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-                    wv.dispatchKeyEvent(KeyEvent(action, androidKeyCode))
-                    val eventName = if (isDown) "keydown" else "keyup"
+                    wv.dispatchKeyEvent(KeyEvent(action, key.androidKeyCode))
+                    val evName = if (isDown) "keydown" else "keyup"
                     evalJs(
                         """
                         (function(){
-                          var ev = new KeyboardEvent('$eventName', {key:'$jsKey', code:'$jsKey', keyCode:$jsKeyCode, which:$jsKeyCode, bubbles:true});
-                          Object.defineProperty(ev, 'keyCode', {get:function(){return $jsKeyCode;}});
-                          Object.defineProperty(ev, 'which', {get:function(){return $jsKeyCode;}});
+                          if (window.__GMS_MOD__ && window.__GMS_MOD__.dispatchVirtualKey) {
+                            window.__GMS_MOD__.dispatchVirtualKey('${key.jsKey}','${key.jsCode}',${key.jsKeyCode},'${key.rpgInputName}',$isDown);
+                            return;
+                          }
+                          var ev = new KeyboardEvent('$evName', {key:'${key.jsKey}', code:'${key.jsCode}', keyCode:${key.jsKeyCode}, which:${key.jsKeyCode}, bubbles:true, cancelable:true});
+                          try { Object.defineProperty(ev, 'keyCode', {get:function(){return ${key.jsKeyCode};}}); Object.defineProperty(ev, 'which', {get:function(){return ${key.jsKeyCode};}}); } catch(_) {}
                           window.dispatchEvent(ev);
                           document.dispatchEvent(ev);
+                          var c = document.querySelector('canvas');
+                          if (c) c.dispatchEvent(ev);
                         })();
                         """.trimIndent()
                     )
+                }
+
+                fun updatePadConfig(next: GamepadConfig) {
+                    val clean = next.sanitized()
+                    gamepadConfig = clean
+                    GamepadPreferencesStore.save(this@GameRunnerActivity, clean)
+                    if (clean.layout == GamepadLayoutMode.HIDDEN && autoDashLocked) {
+                        autoDashLocked = false
+                        sendVirtualKey(GamepadKey.SHIFT, false)
+                    }
+                }
+
+                openSheetCallback = {
+                    if (!showModSheet) {
+                        initialSheetTab = MToolSheetTab.QUICK
+                        refreshCapabilities()
+                    }
+                    showModSheet = !showModSheet
+                }
+
+                releaseAutoDashCallback = {
+                    if (autoDashLocked) {
+                        autoDashLocked = false
+                        sendVirtualKey(GamepadKey.SHIFT, false)
+                    }
                 }
 
                 Box(
@@ -239,6 +259,9 @@ class GameRunnerActivity : ComponentActivity() {
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                             loadProgress = newProgress
+                                            if (newProgress == 100) {
+                                                refreshCapabilities()
+                                            }
                                         }
 
                                         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
@@ -274,252 +297,152 @@ class GameRunnerActivity : ComponentActivity() {
                             )
                         }
 
-                        if (showGamepad) {
+                        if (!showModSheet) {
                             VirtualGamepadOverlay(
-                                onKeyEvent = { code, jsKey, jsCode, isDown ->
-                                    sendVirtualKey(code, jsKey, jsCode, isDown)
+                                config = gamepadConfig,
+                                autoDashLocked = autoDashLocked,
+                                onToggleAutoDash = {
+                                    autoDashLocked = !autoDashLocked
+                                    sendVirtualKey(GamepadKey.SHIFT, autoDashLocked)
+                                },
+                                onKeyChange = { key, isDown ->
+                                    sendVirtualKey(key, isDown)
                                 }
                             )
                         }
 
-                        // Compact translucent top-right HUD pills (PAD / Rotate / MTool)
-                        Row(
+                        // Compact translucent top-right HUD pills + 1-tap Pad Style Strip
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .statusBarsPadding()
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            RunnerHudPill(
-                                icon = Icons.Rounded.SportsEsports,
-                                label = "PAD",
-                                active = showGamepad,
-                                onClick = { showGamepad = !showGamepad }
-                            )
-                            RunnerHudPill(
-                                icon = Icons.Rounded.ScreenRotation,
-                                label = if (isLandscape) "Ngang" else "Dọc",
-                                active = false,
-                                onClick = {
-                                    isLandscape = !isLandscape
-                                    requestedOrientation = if (isLandscape) {
-                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                    } else {
-                                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                    }
-                                    applyImmersiveFullscreen()
-                                }
-                            )
-                            if (showModButton) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 RunnerHudPill(
-                                    icon = Icons.Rounded.Tune,
-                                    label = "MTool",
-                                    active = showModSheet,
-                                    onClick = { showModSheet = true }
+                                    icon = Icons.Rounded.SportsEsports,
+                                    label = when (gamepadConfig.layout) {
+                                        GamepadLayoutMode.ANALOG_STICK -> "Analog"
+                                        GamepadLayoutMode.SLIDE_DPAD -> "D-Pad"
+                                        GamepadLayoutMode.COMPACT_RPG -> "Gọn"
+                                        GamepadLayoutMode.HIDDEN -> "PAD: Tắt"
+                                    },
+                                    active = gamepadConfig.layout != GamepadLayoutMode.HIDDEN || showPadQuickStrip,
+                                    onClick = { showPadQuickStrip = !showPadQuickStrip }
                                 )
+                                RunnerHudPill(
+                                    icon = Icons.Rounded.ScreenRotation,
+                                    label = if (isLandscape) "Ngang" else "Dọc",
+                                    active = false,
+                                    onClick = {
+                                        isLandscape = !isLandscape
+                                        requestedOrientation = if (isLandscape) {
+                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        } else {
+                                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                        }
+                                        applyImmersiveFullscreen()
+                                    }
+                                )
+                                if (showModButton) {
+                                    RunnerHudPill(
+                                        icon = Icons.Rounded.Tune,
+                                        label = "MTool",
+                                        active = showModSheet,
+                                        onClick = {
+                                            showPadQuickStrip = false
+                                            initialSheetTab = MToolSheetTab.QUICK
+                                            refreshCapabilities()
+                                            showModSheet = true
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (showPadQuickStrip) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = StudioPalette.SurfaceElevated.copy(alpha = 0.90f),
+                                    border = BorderStroke(1.dp, StudioPalette.AccentCyan.copy(alpha = 0.65f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        listOf(
+                                            GamepadLayoutMode.ANALOG_STICK to "Analog",
+                                            GamepadLayoutMode.SLIDE_DPAD to "D-Pad",
+                                            GamepadLayoutMode.COMPACT_RPG to "Gọn",
+                                            GamepadLayoutMode.HIDDEN to "Ẩn"
+                                        ).forEach { (mode, shortLabel) ->
+                                            val active = gamepadConfig.layout == mode
+                                            Surface(
+                                                onClick = {
+                                                    updatePadConfig(gamepadConfig.copy(layout = mode))
+                                                    showPadQuickStrip = false
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (active) StudioPalette.AccentCyan else Color.Transparent
+                                            ) {
+                                                Text(
+                                                    text = shortLabel,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (active) StudioPalette.CanvasDeep else StudioPalette.TextPrimary,
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                showPadQuickStrip = false
+                                                initialSheetTab = MToolSheetTab.MAP_PAD
+                                                refreshCapabilities()
+                                                showModSheet = true
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = StudioPalette.SurfaceCard
+                                        ) {
+                                            Text(
+                                                text = "Cỡ/Mờ",
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StudioPalette.StatusWarning,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
                     if (showModSheet) {
-                        ModalBottomSheet(
-                            onDismissRequest = {
+                        MToolLiveSheet(
+                            projectName = projectName,
+                            initialTab = initialSheetTab,
+                            capabilities = capabilities,
+                            gamepadConfig = gamepadConfig,
+                            onUpdateGamepadConfig = { updatePadConfig(it) },
+                            evalJs = { js, cb -> evalJs(js, cb) },
+                            onRefreshCapabilities = { refreshCapabilities() },
+                            onTapQuickKey = { key ->
+                                sendVirtualKey(key, true)
+                                sendVirtualKey(key, false)
+                            },
+                            onReloadWebView = { webViewRef?.reload() },
+                            onExitRunner = { finish() },
+                            onDismiss = {
                                 showModSheet = false
                                 applyImmersiveFullscreen()
-                            },
-                            containerColor = StudioPalette.SurfaceElevated
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .navigationBarsPadding()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "MTool Live • $projectName",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = StudioPalette.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    OutlinedButton(
-                                        onClick = { finish() },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Thoát", maxLines = 1)
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            sendVirtualKey(KeyEvent.KEYCODE_ESCAPE, "Escape", 27, true)
-                                            sendVirtualKey(KeyEvent.KEYCODE_ESCAPE, "Escape", 27, false)
-                                            showModSheet = false
-                                            applyImmersiveFullscreen()
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Gửi phím ESC", color = StudioPalette.TextPrimary, maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            webViewRef?.reload()
-                                            showModSheet = false
-                                            applyImmersiveFullscreen()
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Tải lại", color = StudioPalette.AccentCyan, maxLines = 1)
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Live Translate (O(1) Map)", color = StudioPalette.TextPrimary)
-                                    Switch(
-                                        checked = liveTranslate,
-                                        onCheckedChange = {
-                                            liveTranslate = it
-                                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setLiveTranslate($it)")
-                                        }
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Đi xuyên tường (No-Clip)", color = StudioPalette.TextPrimary)
-                                    Switch(
-                                        checked = noClip,
-                                        onCheckedChange = {
-                                            noClip = it
-                                            evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setNoClip($it)")
-                                        }
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Rounded.Speed, contentDescription = null, tint = StudioPalette.StatusWarning, modifier = Modifier.size(18.dp))
-                                    listOf(1, 2, 4).forEach { mult ->
-                                        FilterChip(
-                                            selected = speedMult == mult,
-                                            onClick = {
-                                                speedMult = mult
-                                                evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setSpeed($mult)")
-                                            },
-                                            label = { Text("${mult}x") }
-                                        )
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    Button(
-                                        onClick = { evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.healParty()") },
-                                        colors = ButtonDefaults.buttonColors(containerColor = StudioPalette.StatusSuccess),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Favorite, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Full HP", color = StudioPalette.CanvasDeep, maxLines = 1)
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = goldInput,
-                                        onValueChange = { goldInput = it },
-                                        label = { Text("Gold") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(onClick = {
-                                        val amt = goldInput.toLongOrNull() ?: 0L
-                                        evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setGold($amt)")
-                                    }) {
-                                        Text("Đặt Gold")
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = varIdInput,
-                                        onValueChange = { varIdInput = it },
-                                        label = { Text("Var ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(0.7f)
-                                    )
-                                    OutlinedTextField(
-                                        value = varValInput,
-                                        onValueChange = { varValInput = it },
-                                        label = { Text("Giá trị") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(onClick = {
-                                        val vid = varIdInput.toIntOrNull() ?: 1
-                                        val vval = varValInput.toIntOrNull() ?: 0
-                                        evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setVariable($vid, $vval)")
-                                    }) {
-                                        Text("Ghi")
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = switchIdInput,
-                                        onValueChange = { switchIdInput = it },
-                                        label = { Text("Switch ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(checked = switchVal, onCheckedChange = { switchVal = it })
-                                    Button(onClick = {
-                                        val sid = switchIdInput.toIntOrNull() ?: 1
-                                        evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setSwitch($sid, $switchVal)")
-                                    }) {
-                                        Text("Ghi")
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -534,6 +457,7 @@ class GameRunnerActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        releaseAutoDashCallback?.invoke()
         webViewRef?.onPause()
         webViewRef?.pauseTimers()
         super.onPause()
@@ -568,6 +492,21 @@ class GameRunnerActivity : ComponentActivity() {
         private const val EXTRA_GPU_ACCEL = "gpu_accel"
         private const val EXTRA_START_LANDSCAPE = "start_landscape"
         private const val EXTRA_SHOW_GAMEPAD = "show_gamepad"
+
+        fun isRpgMakerWebWorkspace(workspaceDir: File, engine: GameEngine): Boolean {
+            if (engine == GameEngine.RPG_MAKER_MV || engine == GameEngine.RPG_MAKER_MZ) return true
+            if (engine == GameEngine.WOLF_RPG) return false
+            val systemCandidates = listOf(
+                "data/System.json",
+                "www/data/System.json",
+                "public/data/System.json",
+                "assets/www/data/System.json",
+                "assets/public/data/System.json",
+                "assets/game/data/System.json",
+                "assets/data/System.json"
+            )
+            return systemCandidates.any { File(workspaceDir, it).isFile }
+        }
 
         fun resolveEntryError(
             workspaceDir: File,
@@ -691,97 +630,6 @@ private fun MissingWebEntryState(
                     Text("Quay lại Studio", color = StudioPalette.CanvasDeep, fontWeight = FontWeight.Bold)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun VirtualGamepadOverlay(
-    onKeyEvent: (androidKeyCode: Int, jsKey: String, jsKeyCode: Int, isDown: Boolean) -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-    ) {
-        // Bottom-left D-Pad
-        Column(
-            modifier = Modifier.align(Alignment.BottomStart),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            GamepadHoldKey("▲") { down -> onKeyEvent(KeyEvent.KEYCODE_DPAD_UP, "ArrowUp", 38, down) }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                GamepadHoldKey("◀") { down -> onKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT, "ArrowLeft", 37, down) }
-                Spacer(Modifier.size(44.dp))
-                GamepadHoldKey("▶") { down -> onKeyEvent(KeyEvent.KEYCODE_DPAD_RIGHT, "ArrowRight", 39, down) }
-            }
-            GamepadHoldKey("▼") { down -> onKeyEvent(KeyEvent.KEYCODE_DPAD_DOWN, "ArrowDown", 40, down) }
-        }
-
-        // Bottom-right Action keys
-        Row(
-            modifier = Modifier.align(Alignment.BottomEnd),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GamepadHoldKey("SHIFT", widthDp = 56) { down ->
-                onKeyEvent(KeyEvent.KEYCODE_SHIFT_LEFT, "Shift", 16, down)
-            }
-            GamepadHoldKey("ESC", widthDp = 52) { down ->
-                onKeyEvent(KeyEvent.KEYCODE_ESCAPE, "Escape", 27, down)
-            }
-            GamepadHoldKey("OK", widthDp = 56, accent = StudioPalette.StatusSuccess) { down ->
-                onKeyEvent(KeyEvent.KEYCODE_ENTER, "Enter", 13, down)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun GamepadHoldKey(
-    label: String,
-    widthDp: Int = 46,
-    accent: Color = StudioPalette.AccentCyan,
-    onStateChange: (Boolean) -> Unit
-) {
-    var pressed by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .size(width = widthDp.dp, height = 46.dp)
-            .pointerInteropFilter { ev ->
-                when (ev.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        if (!pressed) {
-                            pressed = true
-                            onStateChange(true)
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (pressed) {
-                            pressed = false
-                            onStateChange(false)
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            },
-        shape = RoundedCornerShape(12.dp),
-        color = if (pressed) accent.copy(alpha = 0.42f) else StudioPalette.SurfaceElevated.copy(alpha = 0.48f),
-        border = BorderStroke(1.dp, accent.copy(alpha = if (pressed) 0.95f else 0.55f))
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
         }
     }
 }

@@ -1,27 +1,39 @@
 package com.gamemodstudio.feature.runner
 
 /**
- * Generates the zero-polling MTool-style JS hook injected into RPG Maker MV/MZ `index.html`.
+ * Generates the zero-polling MTool Pro JS hook injected into RPG Maker MV/MZ `index.html`.
  *
- * Performance guarantees:
+ * Performance & safety guarantees:
  * - Zero `setInterval` or `requestAnimationFrame` string scans.
  * - Loads `/__gms/translations.json` once into an O(1) `Map<string, string>`.
- * - Patches only RPG Maker text entry points (`Game_Message`, `Window_Base`, `Bitmap`).
+ * - Patches RPG Maker text entry points (`Game_Message`, `Window_Base`, `Bitmap`).
  * - Syncs save payloads reliably via localStorage + `/__gms/saves/{slot}`.
+ * - Event-driven live Variable/Switch freeze hooks (`Game_Variables.prototype.setValue`,
+ *   `Game_Switches.prototype.setValue`) + live snapshot delta watch + Items/Party/Maps/Teleport
+ *   + God Mode + One-Hit Kill + Save Anywhere + low-latency virtual gamepad key bridge.
  */
 object MToolLiveHookScript {
 
     fun generate(
         translationJsonUrl: String = "/__gms/translations.json",
         initialLiveTranslate: Boolean = true
-    ): String = """
+    ): String {
+        val d = "$"
+        return """
         (function() {
             if (window.__GMS_HOOK_INSTALLED__) return;
             window.__GMS_HOOK_INSTALLED__ = true;
             window.__GMS_LIVE_TRANSLATE__ = $initialLiveTranslate;
             window.__GMS_SPEED_MULT__ = 1;
+            window.__GMS_GOD_MODE__ = false;
+            window.__GMS_ONE_HIT_KILL__ = false;
 
             const __gmsMap = new Map();
+            const __gmsFrozenVars = new Map();
+            const __gmsFrozenSwitches = new Map();
+            const __gmsVarSnapshot = new Map();
+            let __gmsInternalWrite = false;
+
             fetch('$translationJsonUrl')
                 .then(r => r.ok ? r.json() : {})
                 .then(obj => {
@@ -42,6 +54,27 @@ object MToolLiveHookScript {
                     if (joined !== undefined) return joined;
                 }
                 return text;
+            }
+
+            function parseSmartValue(raw) {
+                if (typeof raw === 'number' || typeof raw === 'boolean') return raw;
+                const s = String(raw == null ? '' : raw).trim();
+                if (s === '') return 0;
+                if (s === 'true') return true;
+                if (s === 'false') return false;
+                const n = Number(s);
+                return Number.isFinite(n) ? n : s;
+            }
+
+            function ensureVarSnapshot() {
+                if (__gmsVarSnapshot.size > 0) return;
+                if (typeof ${d}gameVariables === 'undefined' || !${d}gameVariables) return;
+                const total = (typeof ${d}dataSystem !== 'undefined' && ${d}dataSystem && Array.isArray(${d}dataSystem.variables))
+                    ? ${d}dataSystem.variables.length
+                    : (Array.isArray(${d}gameVariables._data) ? ${d}gameVariables._data.length : 0);
+                for (let id = 1; id < total; id++) {
+                    __gmsVarSnapshot.set(id, String(${d}gameVariables.value(id)));
+                }
             }
 
             function installHooks() {
@@ -72,6 +105,73 @@ object MToolLiveHookScript {
                     Bitmap.prototype.drawText = function(text, x, y, maxWidth, lineHeight, align) {
                         return _drawText.call(this, lookupTranslation(String(text)), x, y, maxWidth, lineHeight, align);
                     };
+                }
+
+                if (typeof Game_Variables !== 'undefined' && !Game_Variables.prototype.__gmsFreezePatched) {
+                    Game_Variables.prototype.__gmsFreezePatched = true;
+                    const _setVar = Game_Variables.prototype.setValue;
+                    Game_Variables.prototype.setValue = function(variableId, value) {
+                        const id = Number(variableId);
+                        if (!__gmsInternalWrite && __gmsFrozenVars.has(id)) {
+                            return _setVar.call(this, id, __gmsFrozenVars.get(id));
+                        }
+                        return _setVar.call(this, variableId, value);
+                    };
+                }
+
+                if (typeof Game_Switches !== 'undefined' && !Game_Switches.prototype.__gmsFreezePatched) {
+                    Game_Switches.prototype.__gmsFreezePatched = true;
+                    const _setSw = Game_Switches.prototype.setValue;
+                    Game_Switches.prototype.setValue = function(switchId, value) {
+                        const id = Number(switchId);
+                        if (!__gmsInternalWrite && __gmsFrozenSwitches.has(id)) {
+                            return _setSw.call(this, id, __gmsFrozenSwitches.get(id));
+                        }
+                        return _setSw.call(this, switchId, value);
+                    };
+                }
+
+                if (typeof Game_Battler !== 'undefined' && !Game_Battler.prototype.__gmsGodPatched) {
+                    Game_Battler.prototype.__gmsGodPatched = true;
+                    const _gainHp = Game_Battler.prototype.gainHp;
+                    if (typeof _gainHp === 'function') {
+                        Game_Battler.prototype.gainHp = function(value) {
+                            if (window.__GMS_GOD_MODE__ && typeof this.isActor === 'function' && this.isActor() && value < 0) {
+                                return;
+                            }
+                            return _gainHp.call(this, value);
+                        };
+                    }
+                    const _die = Game_Battler.prototype.die;
+                    if (typeof _die === 'function') {
+                        Game_Battler.prototype.die = function() {
+                            if (window.__GMS_GOD_MODE__ && typeof this.isActor === 'function' && this.isActor()) {
+                                this._hp = Math.max(1, this.mhp || 1);
+                                return;
+                            }
+                            return _die.call(this);
+                        };
+                    }
+                }
+
+                if (typeof Game_Action !== 'undefined' && !Game_Action.prototype.__gmsOneHitPatched) {
+                    Game_Action.prototype.__gmsOneHitPatched = true;
+                    const _makeDmg = Game_Action.prototype.makeDamageValue;
+                    if (typeof _makeDmg === 'function') {
+                        Game_Action.prototype.makeDamageValue = function(target, critical) {
+                            const base = _makeDmg.call(this, target, critical);
+                            const subj = typeof this.subject === 'function' ? this.subject() : null;
+                            if (
+                                window.__GMS_ONE_HIT_KILL__ &&
+                                subj && typeof subj.isActor === 'function' && subj.isActor() &&
+                                target && typeof target.isEnemy === 'function' && target.isEnemy() &&
+                                base > 0
+                            ) {
+                                return 999999;
+                            }
+                            return base;
+                        };
+                    }
                 }
 
                 if (typeof StorageManager !== 'undefined' && !StorageManager.__gmsPatched) {
@@ -130,49 +230,342 @@ object MToolLiveHookScript {
                     window.__GMS_LIVE_TRANSLATE__ = Boolean(enabled);
                 },
                 getLiveState: function() {
-                    const gold = (typeof ${'$'}gameParty !== 'undefined' && ${'$'}gameParty) ? ${'$'}gameParty.gold() : 0;
-                    const noClip = (typeof ${'$'}gamePlayer !== 'undefined' && ${'$'}gamePlayer) ? Boolean(${'$'}gamePlayer._through) : false;
+                    return window.__GMS_MOD__.getCapabilities();
+                },
+                getCapabilities: function() {
+                    installHooks();
+                    const hasParty = typeof ${d}gameParty !== 'undefined' && !!${d}gameParty;
+                    const hasVars = typeof ${d}gameVariables !== 'undefined' && !!${d}gameVariables;
+                    const hasSw = typeof ${d}gameSwitches !== 'undefined' && !!${d}gameSwitches;
+                    const hasSystem = typeof ${d}dataSystem !== 'undefined' && !!${d}dataSystem;
+                    const isRpg = hasParty || hasVars || hasSw || hasSystem;
+                    const engineVer = !isRpg ? 'WEB' : (typeof Utils !== 'undefined' && Utils.RPGMAKER_NAME ? String(Utils.RPGMAKER_NAME) : 'MV/MZ');
+                    const varCount = hasSystem && Array.isArray(${d}dataSystem.variables) ? Math.max(0, ${d}dataSystem.variables.length - 1) : 0;
+                    const switchCount = hasSystem && Array.isArray(${d}dataSystem.switches) ? Math.max(0, ${d}dataSystem.switches.length - 1) : 0;
+                    const gold = hasParty ? Number(${d}gameParty.gold()) || 0 : 0;
+                    const noClip = (typeof ${d}gamePlayer !== 'undefined' && ${d}gamePlayer) ? Boolean(${d}gamePlayer._through) : false;
+                    const mapId = (typeof ${d}gameMap !== 'undefined' && ${d}gameMap && typeof ${d}gameMap.mapId === 'function') ? Number(${d}gameMap.mapId()) || 0 : 0;
+                    const playerX = (typeof ${d}gamePlayer !== 'undefined' && ${d}gamePlayer) ? Number(${d}gamePlayer.x) || 0 : 0;
+                    const playerY = (typeof ${d}gamePlayer !== 'undefined' && ${d}gamePlayer) ? Number(${d}gamePlayer.y) || 0 : 0;
                     return JSON.stringify({
+                        isRpgMaker: isRpg,
+                        engineVersion: engineVer,
                         gold: gold,
                         noClip: noClip,
+                        godMode: Boolean(window.__GMS_GOD_MODE__),
+                        oneHitKill: Boolean(window.__GMS_ONE_HIT_KILL__),
                         speed: window.__GMS_SPEED_MULT__ || 1,
                         liveTranslate: Boolean(window.__GMS_LIVE_TRANSLATE__),
-                        dictSize: __gmsMap.size
+                        dictSize: __gmsMap.size,
+                        frozenVarCount: __gmsFrozenVars.size,
+                        frozenSwitchCount: __gmsFrozenSwitches.size,
+                        varCount: varCount,
+                        switchCount: switchCount,
+                        mapId: mapId,
+                        playerX: playerX,
+                        playerY: playerY
                     });
                 },
                 setGold: function(amount) {
-                    if (typeof ${'$'}gameParty === 'undefined' || !${'$'}gameParty) return false;
+                    if (typeof ${d}gameParty === 'undefined' || !${d}gameParty) return false;
                     const target = Math.max(0, Number(amount) || 0);
-                    ${'$'}gameParty._gold = target;
+                    ${d}gameParty._gold = target;
                     return true;
                 },
                 setVariable: function(id, value) {
-                    if (typeof ${'$'}gameVariables === 'undefined' || !${'$'}gameVariables) return false;
-                    ${'$'}gameVariables.setValue(Number(id), value);
+                    if (typeof ${d}gameVariables === 'undefined' || !${d}gameVariables) return false;
+                    const vid = Number(id);
+                    const parsed = parseSmartValue(value);
+                    __gmsInternalWrite = true;
+                    try {
+                        ${d}gameVariables.setValue(vid, parsed);
+                        if (__gmsFrozenVars.has(vid)) {
+                            __gmsFrozenVars.set(vid, parsed);
+                        }
+                    } finally {
+                        __gmsInternalWrite = false;
+                    }
                     return true;
                 },
-                setSwitch: function(id, value) {
-                    if (typeof ${'$'}gameSwitches === 'undefined' || !${'$'}gameSwitches) return false;
-                    ${'$'}gameSwitches.setValue(Number(id), Boolean(value));
+                toggleFreezeVariable: function(id, value) {
+                    const vid = Number(id);
+                    if (__gmsFrozenVars.has(vid)) {
+                        __gmsFrozenVars.delete(vid);
+                        return false;
+                    }
+                    const parsed = (value !== undefined && value !== null)
+                        ? parseSmartValue(value)
+                        : ((typeof ${d}gameVariables !== 'undefined' && ${d}gameVariables) ? ${d}gameVariables.value(vid) : 0);
+                    __gmsFrozenVars.set(vid, parsed);
+                    if (typeof ${d}gameVariables !== 'undefined' && ${d}gameVariables) {
+                        __gmsInternalWrite = true;
+                        try { ${d}gameVariables.setValue(vid, parsed); } finally { __gmsInternalWrite = false; }
+                    }
                     return true;
+                },
+                captureVarSnapshot: function() {
+                    __gmsVarSnapshot.clear();
+                    if (typeof ${d}gameVariables === 'undefined' || !${d}gameVariables) return 0;
+                    const total = (typeof ${d}dataSystem !== 'undefined' && ${d}dataSystem && Array.isArray(${d}dataSystem.variables))
+                        ? ${d}dataSystem.variables.length
+                        : (Array.isArray(${d}gameVariables._data) ? ${d}gameVariables._data.length : 0);
+                    for (let id = 1; id < total; id++) {
+                        __gmsVarSnapshot.set(id, String(${d}gameVariables.value(id)));
+                    }
+                    return __gmsVarSnapshot.size;
+                },
+                listVariables: function(query, onlyNamed, onlyChanged, limit) {
+                    if (typeof ${d}gameVariables === 'undefined' || !${d}gameVariables) return '[]';
+                    ensureVarSnapshot();
+                    const names = (typeof ${d}dataSystem !== 'undefined' && ${d}dataSystem && Array.isArray(${d}dataSystem.variables))
+                        ? ${d}dataSystem.variables
+                        : [];
+                    const total = Math.max(names.length, Array.isArray(${d}gameVariables._data) ? ${d}gameVariables._data.length : 0);
+                    const q = String(query || '').trim().toLowerCase();
+                    const maxItems = Math.max(10, Math.min(400, Number(limit) || 150));
+                    const out = [];
+                    for (let id = 1; id < total; id++) {
+                        const rawName = String(names[id] || '').trim();
+                        const curVal = String(${d}gameVariables.value(id));
+                        const prevVal = __gmsVarSnapshot.has(id) ? __gmsVarSnapshot.get(id) : curVal;
+                        const changed = curVal !== prevVal;
+                        const frozen = __gmsFrozenVars.has(id);
+                        if (onlyChanged && !changed && !frozen) continue;
+                        if (onlyNamed && !rawName && !changed && !frozen && q.length === 0) continue;
+                        if (q.length > 0) {
+                            const hay = (id + ' ' + rawName + ' ' + curVal).toLowerCase();
+                            if (!hay.includes(q)) continue;
+                        }
+                        out.push({
+                            id: id,
+                            name: rawName || ('Variable #' + id),
+                            value: curVal,
+                            prevValue: prevVal,
+                            changed: changed,
+                            frozen: frozen
+                        });
+                        if (out.length >= maxItems) break;
+                    }
+                    return JSON.stringify(out);
+                },
+                setSwitch: function(id, value) {
+                    if (typeof ${d}gameSwitches === 'undefined' || !${d}gameSwitches) return false;
+                    const sid = Number(id);
+                    const b = Boolean(value);
+                    __gmsInternalWrite = true;
+                    try {
+                        ${d}gameSwitches.setValue(sid, b);
+                        if (__gmsFrozenSwitches.has(sid)) {
+                            __gmsFrozenSwitches.set(sid, b);
+                        }
+                    } finally {
+                        __gmsInternalWrite = false;
+                    }
+                    return true;
+                },
+                toggleFreezeSwitch: function(id, value) {
+                    const sid = Number(id);
+                    if (__gmsFrozenSwitches.has(sid)) {
+                        __gmsFrozenSwitches.delete(sid);
+                        return false;
+                    }
+                    const b = (value !== undefined && value !== null)
+                        ? Boolean(value)
+                        : ((typeof ${d}gameSwitches !== 'undefined' && ${d}gameSwitches) ? Boolean(${d}gameSwitches.value(sid)) : false);
+                    __gmsFrozenSwitches.set(sid, b);
+                    if (typeof ${d}gameSwitches !== 'undefined' && ${d}gameSwitches) {
+                        __gmsInternalWrite = true;
+                        try { ${d}gameSwitches.setValue(sid, b); } finally { __gmsInternalWrite = false; }
+                    }
+                    return true;
+                },
+                listSwitches: function(query, onlyNamed, onlyOn, limit) {
+                    if (typeof ${d}gameSwitches === 'undefined' || !${d}gameSwitches) return '[]';
+                    const names = (typeof ${d}dataSystem !== 'undefined' && ${d}dataSystem && Array.isArray(${d}dataSystem.switches))
+                        ? ${d}dataSystem.switches
+                        : [];
+                    const total = Math.max(names.length, Array.isArray(${d}gameSwitches._data) ? ${d}gameSwitches._data.length : 0);
+                    const q = String(query || '').trim().toLowerCase();
+                    const maxItems = Math.max(10, Math.min(400, Number(limit) || 150));
+                    const out = [];
+                    for (let id = 1; id < total; id++) {
+                        const rawName = String(names[id] || '').trim();
+                        const val = Boolean(${d}gameSwitches.value(id));
+                        const frozen = __gmsFrozenSwitches.has(id);
+                        if (onlyOn && !val && !frozen) continue;
+                        if (onlyNamed && !rawName && !val && !frozen && q.length === 0) continue;
+                        if (q.length > 0) {
+                            const hay = (id + ' ' + rawName).toLowerCase();
+                            if (!hay.includes(q)) continue;
+                        }
+                        out.push({
+                            id: id,
+                            name: rawName || ('Switch #' + id),
+                            value: val,
+                            frozen: frozen
+                        });
+                        if (out.length >= maxItems) break;
+                    }
+                    return JSON.stringify(out);
+                },
+                listCatalog: function(kind, query, limit) {
+                    if (typeof ${d}gameParty === 'undefined' || !${d}gameParty) return '[]';
+                    const k = String(kind || 'item').toLowerCase();
+                    const list = k === 'weapon'
+                        ? (typeof ${d}dataWeapons !== 'undefined' ? ${d}dataWeapons : null)
+                        : k === 'armor'
+                            ? (typeof ${d}dataArmors !== 'undefined' ? ${d}dataArmors : null)
+                            : (typeof ${d}dataItems !== 'undefined' ? ${d}dataItems : null);
+                    if (!Array.isArray(list)) return '[]';
+                    const q = String(query || '').trim().toLowerCase();
+                    const maxItems = Math.max(10, Math.min(300, Number(limit) || 120));
+                    const out = [];
+                    for (let i = 1; i < list.length; i++) {
+                        const entry = list[i];
+                        if (!entry || !entry.name || !String(entry.name).trim()) continue;
+                        const name = String(entry.name).trim();
+                        if (q.length > 0 && !(i + ' ' + name).toLowerCase().includes(q)) continue;
+                        out.push({
+                            id: entry.id || i,
+                            kind: k,
+                            name: name,
+                            owned: Number(${d}gameParty.numItems(entry)) || 0,
+                            price: Number(entry.price) || 0
+                        });
+                        if (out.length >= maxItems) break;
+                    }
+                    return JSON.stringify(out);
+                },
+                gainCatalogItem: function(kind, id, delta) {
+                    if (typeof ${d}gameParty === 'undefined' || !${d}gameParty) return false;
+                    const k = String(kind || 'item').toLowerCase();
+                    const list = k === 'weapon'
+                        ? (typeof ${d}dataWeapons !== 'undefined' ? ${d}dataWeapons : null)
+                        : k === 'armor'
+                            ? (typeof ${d}dataArmors !== 'undefined' ? ${d}dataArmors : null)
+                            : (typeof ${d}dataItems !== 'undefined' ? ${d}dataItems : null);
+                    const entry = Array.isArray(list) ? list[Number(id)] : null;
+                    if (!entry) return false;
+                    ${d}gameParty.gainItem(entry, Number(delta) || 1);
+                    return true;
+                },
+                listParty: function() {
+                    if (typeof ${d}gameParty === 'undefined' || !${d}gameParty) return '[]';
+                    const out = [];
+                    ${d}gameParty.members().forEach(function(actor) {
+                        if (!actor) return;
+                        out.push({
+                            id: Number(actor.actorId()) || 0,
+                            name: String(actor.name() || ''),
+                            level: Number(actor.level) || 1,
+                            hp: Number(actor.hp) || 0,
+                            mhp: Number(actor.mhp) || 1,
+                            mp: Number(actor.mp) || 0,
+                            mmp: Number(actor.mmp) || 0,
+                            atk: Number(actor.atk) || 0,
+                            def: Number(actor.def) || 0
+                        });
+                    });
+                    return JSON.stringify(out);
+                },
+                setActorStat: function(actorId, stat, value) {
+                    if (typeof ${d}gameActors === 'undefined' || !${d}gameActors) return false;
+                    const actor = ${d}gameActors.actor(Number(actorId));
+                    if (!actor) return false;
+                    const v = Number(value) || 0;
+                    if (stat === 'level') {
+                        if (typeof actor.changeLevel === 'function') actor.changeLevel(Math.max(1, Math.min(99, v)), false);
+                    } else if (stat === 'atk') {
+                        actor.addParam(2, v - actor.atk);
+                    } else if (stat === 'def') {
+                        actor.addParam(3, v - actor.def);
+                    } else if (stat === 'recover') {
+                        if (typeof actor.recoverAll === 'function') actor.recoverAll();
+                    }
+                    return true;
+                },
+                listMaps: function(query) {
+                    if (typeof ${d}dataMapInfos === 'undefined' || !Array.isArray(${d}dataMapInfos)) return '[]';
+                    const q = String(query || '').trim().toLowerCase();
+                    const out = [];
+                    for (let i = 1; i < ${d}dataMapInfos.length; i++) {
+                        const info = ${d}dataMapInfos[i];
+                        if (!info || !info.name) continue;
+                        const name = String(info.name).trim();
+                        if (q.length > 0 && !(info.id + ' ' + name).toLowerCase().includes(q)) continue;
+                        out.push({ id: Number(info.id) || i, name: name });
+                        if (out.length >= 200) break;
+                    }
+                    return JSON.stringify(out);
+                },
+                teleport: function(mapId, x, y) {
+                    if (typeof ${d}gamePlayer === 'undefined' || !${d}gamePlayer) return false;
+                    const mid = Number(mapId) || 1;
+                    const tx = Math.max(0, Number(x) || 1);
+                    const ty = Math.max(0, Number(y) || 1);
+                    ${d}gamePlayer.reserveTransfer(mid, tx, ty, 2, 0);
+                    return true;
+                },
+                saveAnywhere: function() {
+                    if (typeof SceneManager === 'undefined' || typeof Scene_Save === 'undefined') return false;
+                    if (typeof ${d}gameSystem !== 'undefined' && ${d}gameSystem && typeof ${d}gameSystem.enableSave === 'function') {
+                        ${d}gameSystem.enableSave();
+                    }
+                    SceneManager.push(Scene_Save);
+                    return true;
+                },
+                setGodMode: function(enabled) {
+                    installHooks();
+                    window.__GMS_GOD_MODE__ = Boolean(enabled);
+                    return window.__GMS_GOD_MODE__;
+                },
+                setOneHitKill: function(enabled) {
+                    installHooks();
+                    window.__GMS_ONE_HIT_KILL__ = Boolean(enabled);
+                    return window.__GMS_ONE_HIT_KILL__;
                 },
                 setSpeed: function(multiplier) {
                     window.__GMS_SPEED_MULT__ = Math.max(1, Math.min(8, Number(multiplier) || 1));
                     return true;
                 },
                 setNoClip: function(enabled) {
-                    if (typeof ${'$'}gamePlayer === 'undefined' || !${'$'}gamePlayer) return false;
-                    ${'$'}gamePlayer.setThrough(Boolean(enabled));
+                    if (typeof ${d}gamePlayer === 'undefined' || !${d}gamePlayer) return false;
+                    ${d}gamePlayer.setThrough(Boolean(enabled));
                     return true;
                 },
                 healParty: function() {
-                    if (typeof ${'$'}gameParty === 'undefined' || !${'$'}gameParty) return false;
-                    ${'$'}gameParty.members().forEach(function(actor) {
+                    if (typeof ${d}gameParty === 'undefined' || !${d}gameParty) return false;
+                    ${d}gameParty.members().forEach(function(actor) {
                         if (actor && typeof actor.recoverAll === 'function') actor.recoverAll();
                     });
+                    return true;
+                },
+                dispatchVirtualKey: function(jsKey, jsCode, jsKeyCode, rpgInputName, isDown) {
+                    const down = Boolean(isDown);
+                    if (typeof Input !== 'undefined' && Input && Input._currentState && rpgInputName) {
+                        Input._currentState[rpgInputName] = down;
+                    }
+                    const evName = down ? 'keydown' : 'keyup';
+                    const ev = new KeyboardEvent(evName, {
+                        key: jsKey,
+                        code: jsCode || jsKey,
+                        keyCode: jsKeyCode,
+                        which: jsKeyCode,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    try {
+                        Object.defineProperty(ev, 'keyCode', { get: function() { return jsKeyCode; } });
+                        Object.defineProperty(ev, 'which', { get: function() { return jsKeyCode; } });
+                    } catch (_) {}
+                    window.dispatchEvent(ev);
+                    document.dispatchEvent(ev);
+                    const canvas = document.querySelector('canvas');
+                    if (canvas) canvas.dispatchEvent(ev);
                     return true;
                 }
             };
         })();
-    """.trimIndent()
+        """.trimIndent()
+    }
 }

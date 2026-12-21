@@ -232,12 +232,7 @@ class DefaultLocalGameRuntimeHost(
     override fun startServer(gameRootDir: File, engine: GameEngine): String {
         stopServer()
         val overlay = if (engine == GameEngine.WOLF_RPG) byoWoditorRuntimeDir else null
-        val shouldInjectRpgHook = engine == GameEngine.RPG_MAKER_MV ||
-            engine == GameEngine.RPG_MAKER_MZ ||
-            (engine == GameEngine.ANDROID_APK && (
-                File(gameRootDir, "assets/www/data/System.json").isFile ||
-                    File(gameRootDir, "assets/data/System.json").isFile
-                ))
+        val shouldInjectRpgHook = GameRunnerActivity.isRpgMakerWebWorkspace(gameRootDir, engine)
         val server = LocalGameHttpServer(
             gameRootDir = gameRootDir,
             translationsJsonProvider = translationsJsonProvider,

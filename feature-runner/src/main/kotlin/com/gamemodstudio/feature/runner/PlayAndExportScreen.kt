@@ -173,14 +173,14 @@ fun PlayAndExportScreen(
                         onCheckedChange = { enableLiveTranslate = it }
                     )
                     RunnerToggleRow(
-                        title = "Menu nổi MTool (Cheat / Tốc độ / ESC)",
-                        subtitle = "Chỉnh Gold, Var, Switch, No-Clip và Tải lại ngay lúc chơi",
+                        title = "Menu nổi MTool Pro (5 Tab Live)",
+                        subtitle = "Đọc & sửa Biến/Switch có tên thật, Khóa biến, Đồ, God Mode & Dịch chuyển Map",
                         checked = enableFloatingModMenu,
                         onCheckedChange = { enableFloatingModMenu = it }
                     )
                     RunnerToggleRow(
-                        title = "Tay cầm ảo (D-Pad / OK / ESC / SHIFT)",
-                        subtitle = "Có thể ẩn/hiện nhanh bằng nút PAD trên góc màn hình",
+                        title = "Tay cầm ảo 4 chế độ (Analog / D-Pad trượt)",
+                        subtitle = "Đổi kiểu Pad 1 chạm trên màn hình, đa điểm mượt, hỗ trợ Auto-Chạy & chỉnh cỡ/mờ",
                         checked = showVirtualGamepad,
                         onCheckedChange = { showVirtualGamepad = it }
                     )
