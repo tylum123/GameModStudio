@@ -392,18 +392,22 @@ fun MToolLiveSheet(
                         onRefresh = { if (showRamScannerMode) loadRamAll() else loadVariables() },
                         onSetVariable = { id, newValue ->
                             val escaped = MToolLiveCodec.escapeJsString(newValue)
+                            // Optimistic in-place update avoids re-scanning 200 variables on every tap (zero UI/game stutter)
+                            variables = variables.map { v ->
+                                if (v.id == id) v.copy(value = newValue, changed = newValue != v.prevValue) else v
+                            }
                             evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setVariable($id, '$escaped')") {
-                                statusBanner = "Đã đặt Biến #$id = $newValue (ăn ngay vào Save đang chơi!)"
-                                loadVariables()
-                                onRefreshCapabilities()
+                                statusBanner = "Đã đặt Biến #$id = $newValue"
                             }
                         },
                         onToggleFreeze = { item ->
                             val escaped = MToolLiveCodec.escapeJsString(item.value)
+                            val nextFrozen = !item.frozen
+                            variables = variables.map { v ->
+                                if (v.id == item.id) v.copy(frozen = nextFrozen) else v
+                            }
                             evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.toggleFreezeVariable(${item.id}, '$escaped')") {
-                                statusBanner = if (item.frozen) "Đã mở khóa Biến #${item.id}" else "Đã khóa cứng Biến #${item.id} = ${item.value}"
-                                loadVariables()
-                                onRefreshCapabilities()
+                                statusBanner = if (!nextFrozen) "Đã mở khóa Biến #${item.id}" else "Đã khóa cứng Biến #${item.id} = ${item.value}"
                             }
                         }
                     )
@@ -426,16 +430,20 @@ fun MToolLiveSheet(
                         },
                         onRefresh = { loadSwitches() },
                         onSetSwitch = { id, newVal ->
+                            switches = switches.map { s ->
+                                if (s.id == id) s.copy(value = newVal) else s
+                            }
                             evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.setSwitch($id, $newVal)") {
                                 statusBanner = "Công tắc #$id → ${if (newVal) "BẬT (1 / ON)" else "TẮT (0 / OFF)"}"
-                                loadSwitches()
                             }
                         },
                         onToggleFreeze = { item ->
+                            val nextFrozen = !item.frozen
+                            switches = switches.map { s ->
+                                if (s.id == item.id) s.copy(frozen = nextFrozen) else s
+                            }
                             evalJs("window.__GMS_MOD__ && window.__GMS_MOD__.toggleFreezeSwitch(${item.id}, ${item.value})") {
-                                statusBanner = if (item.frozen) "Đã mở khóa Công tắc #${item.id}" else "Đã khóa cứng Công tắc #${item.id}"
-                                loadSwitches()
-                                onRefreshCapabilities()
+                                statusBanner = if (!nextFrozen) "Đã mở khóa Công tắc #${item.id}" else "Đã khóa cứng Công tắc #${item.id}"
                             }
                         }
                     )

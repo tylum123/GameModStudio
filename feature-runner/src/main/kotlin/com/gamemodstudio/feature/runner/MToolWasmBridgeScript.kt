@@ -26,6 +26,8 @@ object MToolWasmBridgeScript {
             let __wolfMetaLoaded = false;
             let __wolfStructIdx = -1;
             let __lastHeapBuffer = null;
+            let __cachedHeapI32 = null;
+            let __lastFreezeTickMs = 0;
 
             const __varSnapshot = new Map();
             const __frozenVars = new Map();
@@ -58,11 +60,12 @@ object MToolWasmBridgeScript {
                 if (!m || !m.HEAP8 || !m.HEAP8.buffer) return null;
                 const buf = m.HEAP8.buffer;
                 if (buf.byteLength < 65536) return null;
-                if (__lastHeapBuffer !== buf) {
+                if (__lastHeapBuffer !== buf || !__cachedHeapI32) {
                     __lastHeapBuffer = buf;
+                    __cachedHeapI32 = new Int32Array(buf);
                     __wolfStructIdx = -1;
                 }
-                return new Int32Array(buf);
+                return __cachedHeapI32;
             }
 
             function isValidAlignedAddr(byteAddr, byteLen) {
@@ -156,22 +159,26 @@ object MToolWasmBridgeScript {
                         __rafId = null;
                         return;
                     }
-                    const ctx = (__frozenVars.size > 0 || __frozenSwitches.size > 0) ? resolveV0Idx() : null;
-                    if (ctx) {
-                        for (const [id, val] of __frozenVars.entries()) {
-                            if (id >= 0 && id < ctx.count) ctx.i32[ctx.v0Idx + id] = val | 0;
+                    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                    if (__lastFreezeTickMs === 0 || (now - __lastFreezeTickMs) >= 150) {
+                        __lastFreezeTickMs = now;
+                        const ctx = (__frozenVars.size > 0 || __frozenSwitches.size > 0) ? resolveV0Idx() : null;
+                        if (ctx) {
+                            for (const [id, val] of __frozenVars.entries()) {
+                                if (id >= 0 && id < ctx.count) ctx.i32[ctx.v0Idx + id] = val | 0;
+                            }
+                            for (const [id, val] of __frozenSwitches.entries()) {
+                                if (id >= 0 && id < ctx.count) ctx.i32[ctx.v0Idx + id] = val ? 1 : 0;
+                            }
                         }
-                        for (const [id, val] of __frozenSwitches.entries()) {
-                            if (id >= 0 && id < ctx.count) ctx.i32[ctx.v0Idx + id] = val ? 1 : 0;
-                        }
-                    }
-                    if (__frozenRam.size > 0) {
-                        const i32 = getHeapI32();
-                        if (i32) {
-                            const byteLen = i32.buffer.byteLength;
-                            for (const [byteAddr, val] of __frozenRam.entries()) {
-                                if (isValidAlignedAddr(byteAddr, byteLen)) {
-                                    i32[byteAddr >> 2] = val | 0;
+                        if (__frozenRam.size > 0) {
+                            const i32 = getHeapI32();
+                            if (i32) {
+                                const byteLen = i32.buffer.byteLength;
+                                for (const [byteAddr, val] of __frozenRam.entries()) {
+                                    if (isValidAlignedAddr(byteAddr, byteLen)) {
+                                        i32[byteAddr >> 2] = val | 0;
+                                    }
                                 }
                             }
                         }

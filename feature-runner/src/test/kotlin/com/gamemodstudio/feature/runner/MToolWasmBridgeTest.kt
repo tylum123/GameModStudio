@@ -101,6 +101,7 @@ class MToolWasmBridgeTest {
         assertTrue(script.contains("ramReset"))
         assertTrue("Must enforce 4-byte alignment check", script.contains("& 3"))
         assertTrue("Must fetch /__gms/wolf_meta.json", script.contains("/__gms/wolf_meta.json"))
+        assertTrue("Must cache Int32Array view to avoid per-frame allocations", script.contains("__cachedHeapI32"))
     }
 
     @Test

@@ -38,6 +38,21 @@ class MToolLiveHookScriptTest {
     }
 
     @Test
+    fun hookScriptProvidesSafeNwJsAndNodeShimForPcRpgMakerPlugins() {
+        val script = MToolLiveHookScript.generate(initialLiveTranslate = true)
+
+        // Must shim PC-only NW.js/Node globals used by plugins like Wataridori_AddFileSystem & LL_ShutdownAlert
+        assertTrue("Must define window.nw shim", script.contains("window.nw"))
+        assertTrue("Must define removeAllListeners on nw window", script.contains("removeAllListeners"))
+        assertTrue("Must define window.process.mainModule.filename", script.contains("mainModule"))
+        assertTrue("Must define window.require shim", script.contains("window.require"))
+        assertTrue("Must stub require('fs') existsSync/readdirSync", script.contains("existsSync") && script.contains("readdirSync"))
+        assertTrue("Must stub require('path') dirname/join", script.contains("dirname"))
+        // Critical invariant: force StorageManager.isLocalMode() -> false so MV/MZ saves use web storage instead of stub fs
+        assertTrue("Must force StorageManager.isLocalMode to false", script.contains("StorageManager.isLocalMode"))
+    }
+
+    @Test
     fun codecUnwrapsDoubleEncodedWebViewJsonAndParsesCapabilities() {
         // Android WebView.evaluateJavascript wraps returned JS strings in double-quotes with escaped quotes
         val rawWebViewResult = "\"{\\\"isRpgMaker\\\":true,\\\"engineVersion\\\":\\\"MZ\\\",\\\"gold\\\":12500,\\\"speed\\\":2,\\\"noClip\\\":true,\\\"godMode\\\":true,\\\"oneHitKill\\\":false,\\\"liveTranslate\\\":true,\\\"dictSize\\\":350,\\\"frozenVarCount\\\":2,\\\"frozenSwitchCount\\\":1,\\\"varCount\\\":120,\\\"switchCount\\\":80,\\\"mapId\\\":4,\\\"playerX\\\":12,\\\"playerY\\\":9}\""

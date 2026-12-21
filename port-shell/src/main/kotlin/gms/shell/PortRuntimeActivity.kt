@@ -391,18 +391,60 @@ private class AssetPortHttpServer(
                   show: function(){}, hide: function(){}, close: function(){},
                   enterFullscreen: function(){}, leaveFullscreen: function(){},
                   toggleFullscreen: function(){}, resizeTo: function(){}, moveTo: function(){},
-                  on: function(){}, setResizable: function(){}, title: document.title
+                  on: function(){}, once: function(){}, off: function(){},
+                  removeListener: function(){}, removeAllListeners: function(){},
+                  setResizable: function(){}, title: document.title || ''
                 };
                 window.nw = { Window: { get: function(){ return noopWin; } }, App: { argv: [], dataPath: '/saves', quit: function(){} } };
               }
+              if (typeof window.process === 'undefined') {
+                window.process = {
+                  platform: 'android',
+                  versions: { node: '16.0.0', nw: '0.48.0' },
+                  env: {},
+                  argv: [],
+                  cwd: function(){ return '/game/www'; },
+                  mainModule: { filename: '/game/www/index.html' }
+                };
+              } else if (!window.process.mainModule) {
+                window.process.mainModule = { filename: '/game/www/index.html' };
+              }
               if (typeof window.require === 'undefined') {
+                var pathMod = {
+                  sep: '/',
+                  join: function(){ return Array.prototype.slice.call(arguments).filter(function(s){ return s != null && String(s).length > 0; }).join('/').replace(/\/+/g, '/'); },
+                  resolve: function(){ return pathMod.join.apply(null, arguments); },
+                  normalize: function(p){ return String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/'); },
+                  dirname: function(p){ var s = String(p || '').replace(/\\/g, '/'); var i = s.lastIndexOf('/'); return i > 0 ? s.slice(0, i) : '/'; },
+                  basename: function(p){ var s = String(p || '').replace(/\\/g, '/'); var i = s.lastIndexOf('/'); return i >= 0 ? s.slice(i + 1) : s; },
+                  extname: function(p){ var b = pathMod.basename(p); var i = b.lastIndexOf('.'); return i > 0 ? b.slice(i) : ''; }
+                };
+                var fsMod = {
+                  existsSync: function(){ return false; },
+                  readdirSync: function(){ return []; },
+                  statSync: function(){ var e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; },
+                  mkdirSync: function(){},
+                  readFileSync: function(){ return ''; },
+                  writeFileSync: function(){},
+                  appendFileSync: function(){},
+                  unlinkSync: function(){}
+                };
                 window.require = function(mod) {
                   if (mod === 'nw.gui') return window.nw;
-                  if (mod === 'os') return { platform: function(){ return 'android'; }, homedir: function(){ return '/'; } };
-                  if (mod === 'path') return { join: function(){ return Array.prototype.slice.call(arguments).join('/'); }, dirname: function(p){ return String(p).replace(/\/[^\/]*$/, ''); } };
+                  if (mod === 'os') return { platform: function(){ return 'android'; }, homedir: function(){ return '/'; }, tmpdir: function(){ return '/tmp'; } };
+                  if (mod === 'path') return pathMod;
+                  if (mod === 'fs') return fsMod;
                   return {};
                 };
               }
+              function patchStorageMode() {
+                if (typeof StorageManager !== 'undefined' && !StorageManager.__gmsPortPatched) {
+                  StorageManager.__gmsPortPatched = true;
+                  StorageManager.isLocalMode = function(){ return false; };
+                }
+              }
+              document.addEventListener('DOMContentLoaded', patchStorageMode);
+              window.addEventListener('load', patchStorageMode);
             })();
         """.trimIndent()
     }

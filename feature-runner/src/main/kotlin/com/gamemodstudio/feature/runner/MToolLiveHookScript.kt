@@ -28,6 +28,92 @@ object MToolLiveHookScript {
             window.__GMS_GOD_MODE__ = false;
             window.__GMS_ONE_HIT_KILL__ = false;
 
+            // Safe NW.js / Node.js shim so PC RPG Maker MV/MZ plugins (Wataridori_AddFileSystem,
+            // LL_ShutdownAlert, etc.) calling require('fs'/'path'/'nw.gui') or process.mainModule
+            // never crash on Android WebView boot.
+            (function installNwJsShim() {
+                if (typeof window.nw === 'undefined') {
+                    const noopWin = {
+                        show: function() {}, hide: function() {}, close: function() {},
+                        enterFullscreen: function() {}, leaveFullscreen: function() {},
+                        toggleFullscreen: function() {}, resizeTo: function() {}, moveTo: function() {},
+                        on: function() {}, once: function() {}, off: function() {},
+                        removeListener: function() {}, removeAllListeners: function() {},
+                        setResizable: function() {}, title: document.title || ''
+                    };
+                    window.nw = {
+                        Window: { get: function() { return noopWin; } },
+                        App: { argv: [], dataPath: '/saves', quit: function() {} }
+                    };
+                }
+                if (typeof window.process === 'undefined') {
+                    window.process = {
+                        platform: 'android',
+                        versions: { node: '16.0.0', nw: '0.48.0' },
+                        env: {},
+                        argv: [],
+                        cwd: function() { return '/game/www'; },
+                        mainModule: { filename: '/game/www/index.html' }
+                    };
+                } else if (!window.process.mainModule) {
+                    window.process.mainModule = { filename: '/game/www/index.html' };
+                }
+                if (typeof window.require === 'undefined') {
+                    const pathMod = {
+                        sep: '/',
+                        join: function() {
+                            return Array.prototype.slice.call(arguments)
+                                .filter(function(s) { return s != null && String(s).length > 0; })
+                                .join('/')
+                                .replace(/\/+/g, '/');
+                        },
+                        resolve: function() { return pathMod.join.apply(null, arguments); },
+                        normalize: function(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/'); },
+                        dirname: function(p) {
+                            const s = String(p || '').replace(/\\/g, '/');
+                            const idx = s.lastIndexOf('/');
+                            return idx > 0 ? s.slice(0, idx) : '/';
+                        },
+                        basename: function(p) {
+                            const s = String(p || '').replace(/\\/g, '/');
+                            const idx = s.lastIndexOf('/');
+                            return idx >= 0 ? s.slice(idx + 1) : s;
+                        },
+                        extname: function(p) {
+                            const b = pathMod.basename(p);
+                            const idx = b.lastIndexOf('.');
+                            return idx > 0 ? b.slice(idx) : '';
+                        }
+                    };
+                    const fsMod = {
+                        existsSync: function() { return false; },
+                        readdirSync: function() { return []; },
+                        statSync: function() {
+                            const err = new Error('ENOENT');
+                            err.code = 'ENOENT';
+                            throw err;
+                        },
+                        mkdirSync: function() {},
+                        readFileSync: function() { return ''; },
+                        writeFileSync: function() {},
+                        appendFileSync: function() {},
+                        unlinkSync: function() {}
+                    };
+                    const osMod = {
+                        platform: function() { return 'android'; },
+                        homedir: function() { return '/'; },
+                        tmpdir: function() { return '/tmp'; }
+                    };
+                    window.require = function(mod) {
+                        if (mod === 'nw.gui') return window.nw;
+                        if (mod === 'path') return pathMod;
+                        if (mod === 'fs') return fsMod;
+                        if (mod === 'os') return osMod;
+                        return {};
+                    };
+                }
+            })();
+
             const __gmsMap = new Map();
             const __gmsFrozenVars = new Map();
             const __gmsFrozenSwitches = new Map();
@@ -176,6 +262,9 @@ object MToolLiveHookScript {
 
                 if (typeof StorageManager !== 'undefined' && !StorageManager.__gmsPatched) {
                     StorageManager.__gmsPatched = true;
+                    // Critical invariant: since window.require/process are shimmed for PC plugins,
+                    // force StorageManager.isLocalMode() = false so MV/MZ saves use web storage cleanly.
+                    StorageManager.isLocalMode = function() { return false; };
                     const _saveToLocal = StorageManager.saveToLocalFile;
                     if (typeof _saveToLocal === 'function') {
                         StorageManager.saveToLocalFile = function(savefileId, json) {

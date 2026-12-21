@@ -711,6 +711,9 @@ class GameModRepository(
                 val project = database.projectDao().getProjectById(projectId)?.toDomain()
                     ?: error("Không tìm thấy dự án.")
                 val workspaceDir = File(project.internalWorkspacePath)
+                require(File(workspaceDir, "AndroidManifest.xml").isFile) {
+                    "Dự án '${project.name}' là thư mục game PC (không phải file APK gốc). Hãy dùng nút 'Port PC → APK độc lập' ngay bên dưới để đóng gói thành file APK!"
+                }
                 val entries = database.translationDao().getAllEntries(projectId).map { it.toDomain() }
                 val values = database.modValueDao().getAllValues(projectId).map { it.toDomain() }
 
